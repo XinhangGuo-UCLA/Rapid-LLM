@@ -34,6 +34,7 @@ from base_timing import TimeCalculation
 from train_timing import TimeCalculationLLM
 from inference_timing import TimeCalculationLLMInference
 from memory_estimation import estimate_memory
+import mtp
 
 # Cache handling policy for AstraSim integration.
 # Options: "NO CACHE", "CACHE READONLY", "CACHE READWRITE"
@@ -325,6 +326,11 @@ def _run_llm_inference(exp_hw_config, exp_model_config, exp_dir, mode):
             
             handle.write(f"Decode Generations per Second: start={start_gen_rate:.2f}, mid(token {mid_step})={mid_gen_rate:.2f}, end={end_gen_rate:.2f}\n")
             handle.write(f"Aggregate Decode Throughput Tok/s (batch={batch_size}, replica_count={replica_count}): start={start_gen_rate * batch_size * replica_count:.2f}, mid(token {mid_step})={mid_gen_rate * batch_size * replica_count:.2f}, end={end_gen_rate * batch_size * replica_count:.2f}\n")
+        mtp_summary = inference_timing.get("mtp")
+        if mtp_summary:  # Project 4: only present when project_param.mtp asks for guesses
+            handle.write("\n")
+            for line in mtp.format_summary(mtp_summary):
+                handle.write(line + "\n")
         handle.write("\n")
         handle.write("For more info, turn on debug flags. See examples/llm_astra_inference_debug_graphviz.sh\n")
         handle.write("\n".join(topology_lines))

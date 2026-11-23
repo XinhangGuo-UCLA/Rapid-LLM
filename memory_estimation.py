@@ -18,6 +18,7 @@ from enum import Enum
 from typing import Any, Dict, FrozenSet, Optional, Tuple
 
 import llm_util
+import mtp
 
 
 class MemKind(Enum):
@@ -653,6 +654,38 @@ class MemoryEstimator:
                     * float(precision.kv_cache)
                     * 2.0
                 )
+
+        # Project 4: the D MTP modules. Each one holds its own transformer layer(s), a
+        # 2H -> H projection and that layer's KV cache; the embedding and the output head
+        # are shared with the main model. They sit next to the output head (last stage).
+        mtp_cfg = mtp.config_of(tc)
+        if mode == "inference" and mtp_cfg.enabled:
+            kv_tokens = int(kv_cache_tokens or 0)
+            mtp_layer_kv_bytes = 0.0
+            if kv_tokens > 0:
+                mtp_kv_tokens = mtp.kv_tokens_of_mtp_layer(
+                    mtp_cfg,
+                    kv_tokens=kv_tokens,
+                    prefill_len=int(tc.seq_len) - int(tc.model.decode_len),
+                )
+                mtp_layer_kv_bytes = kv_cache_bytes_per_layer * (float(mtp_kv_tokens) / float(kv_tokens))
+            projection_params = 2.0 * float(tc.hidden_dim) * float(tc.hidden_dim) / float(max(1, tp))
+            mtp_bytes = mtp.extra_static_bytes(
+                mtp_cfg,
+                layer_weight_bytes=(
+                    weight_memory_layer_moe if mtp.mtp_layer_is_moe(tc) else weight_memory_layer_dense
+                ),
+                layer_kv_bytes=mtp_layer_kv_bytes,
+                projection_weight_bytes=projection_params * bytes_per_param_weight,
+            )
+            if layout is None:
+                layout = _build_rank_layout()
+            for tp_rank in range(par_degree):
+                hw_id = _hw_id_for_rank(max(0, pp - 1), tp_rank, layout)
+                extra_static_bytes_per_device[hw_id] = (
+                    extra_static_bytes_per_device.get(hw_id, 0.0) + mtp_bytes["total"]
+                )
+            tc.mtp_memory = mtp_bytes
 
         param_gather_bytes = 0.0
         if mode == "training" and zero3_ephemeral_peak_bytes and dp > 1 and zero_stage >= 3:

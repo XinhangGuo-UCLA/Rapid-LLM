@@ -28,6 +28,7 @@ from dataclasses import dataclass
 
 from simulate_train_graph import Graph
 import llm_util
+import mtp
 from train_timing import LLMExecutionDispatcher
 
 @dataclass
@@ -64,6 +65,9 @@ class DecodeSample:
     execution_energy: float
     graph_root: Any
     kv_cache_tokens: int
+    # Project 4: for an MTP run, execution_time is the time per output token at this
+    # position and this holds the round it came from (check, guess, normal step, ...).
+    mtp: Optional[Dict[str, float]] = None
 
 
 class DecodeGraph(Graph):
@@ -112,6 +116,7 @@ class DecodeGraph(Graph):
         self.qk_rope_head_dim = getattr(attention_cfg, "qk_rope_head_dim", None)
         self.v_head_dim = getattr(attention_cfg, "v_head_dim", None)
         self.run_type = str(getattr(model_cfg, "run_type", "inference")).lower()
+        self.mtp_summary: Optional[Dict[str, Any]] = None  # Project 4: filled by an MTP decode
 
     def build_decode_graph(self) -> Tuple[float, List[DecodeSample]]:
         """
@@ -123,6 +128,11 @@ class DecodeGraph(Graph):
         Returns:
             Tuple of (total_decode_time, list_of_decode_samples)
         """
+        # Project 4: with MTP guesses one step of the loop is a whole round, not one token.
+        mtp_cfg = mtp.MTPConfig.from_project_param(getattr(self.model_config, "project_param", None))
+        if mtp_cfg.enabled:
+            return self._build_mtp_decode_graph(mtp_cfg)
+
         # Determine decode steps we actually simulate
         sample_points = self._generate_sample_points()
 
@@ -168,6 +178,142 @@ class DecodeGraph(Graph):
 
         return total_decode_time, total_decode_energy, decode_samples
 
+    def _build_mtp_decode_graph(self, mtp_cfg: "mtp.MTPConfig") -> Tuple[float, List[DecodeSample]]:
+        """
+        Project 4: decode in MTP rounds (D guesses, then one check of D + 1 positions).
+
+        At every sampled output position three things are priced, each with the KV
+        cache as it is at that position:
+
+        * a normal decode step (one token per sequence): the reference for the speedup;
+        * the check: one full-model pass over q = D + 1 positions of every sequence;
+        * one guess: projection + MTP layer + shared output head, one token per sequence.
+
+        A round costs check + D * guess and emits E tokens on average, so the time per
+        output token at that position is round / E. That value takes the place of the
+        step time, and the usual integration over the output tokens gives the decode time.
+        """
+        sample_points = self._generate_sample_points()
+        guesses = mtp_cfg.guesses
+        query_tokens = mtp_cfg.query_tokens
+        tokens_per_round = mtp_cfg.tokens_per_round
+        batch_size = self.config.batch_size
+        decode_len = self.config.decode_len
+
+        def decode_shapes(current_seq_len: int, tokens_per_call: int):
+            return llm_util.process_decode_gemm_shapes(
+                self,
+                batch_size=batch_size,
+                current_seq_len=current_seq_len,
+                d_model=self.config.hidden_dim,
+                num_heads=self.config.num_heads,
+                kv_heads=self.config.kv_heads,
+                intermediate_size=self.moe_intermediate_size if self.use_moe else self.config.intermediate_size,
+                vocab_size=self.config.vocab_size,
+                model_type=self.model_config.model_config.model_type,
+                query_tokens=tokens_per_call,
+            )
+
+        decode_samples: List[DecodeSample] = []
+        details: List[Dict[str, float]] = []
+        for step_id in sample_points:
+            cached_tokens = self.config.seq_len + step_id  # tokens in the KV cache when the round starts
+
+            # Normal decode at this position: one new token on top of the cache.
+            normal_seq_len = cached_tokens + 1
+            normal_time, _normal_energy = self._execute_decode_step(
+                step_id=step_id,
+                total_seq_len=normal_seq_len,
+                gemm_shapes=decode_shapes(normal_seq_len, 1),
+                query_tokens=1,
+                tag="normal",
+            )
+
+            # The check: the last known token plus the D guesses, all in one pass.
+            check_seq_len = cached_tokens + query_tokens
+            check_time, check_energy = self._execute_decode_step(
+                step_id=step_id,
+                total_seq_len=check_seq_len,
+                gemm_shapes=decode_shapes(check_seq_len, query_tokens),
+                query_tokens=query_tokens,
+                tag="check",
+                head_all_rows=mtp_cfg.head_all_rows,
+            )
+
+            # One guess, priced on a fresh timing object like every decode step.
+            guess_calc = self.time_calc_cls(
+                hw_config=self.hw_config,
+                model_config=self.model_config,
+                mode="LLM",
+                output_dir="./output/LLM/",
+            )
+            guess = mtp.price_guess(guess_calc, mtp_cfg, batch_size=batch_size, total_seq_len=normal_seq_len)
+
+            round_time = check_time + guesses * guess["total"]
+            round_energy = check_energy + guesses * guess["energy"]
+            per_token_time = round_time / tokens_per_round
+            print(
+                f"[mtp] sample step {step_id}: round = check {check_time:.4f}s + {guesses} x guess "
+                f"{guess['total']:.4f}s = {round_time:.4f}s; {tokens_per_round:.4f} tokens/round -> "
+                f"{per_token_time:.4f}s per output token (normal decode step {normal_time:.4f}s)"
+            )
+
+            detail = {
+                "step_id": step_id,
+                "cached_tokens": cached_tokens,
+                "normal_step_s": normal_time,
+                "check_s": check_time,
+                "guess_s": guess["total"],
+                "guess_projection_s": guess["projection"],
+                "guess_layer_s": guess["layer"],
+                "guess_head_s": guess["head"],
+                "round_s": round_time,
+                "per_token_s": per_token_time,
+            }
+            details.append(detail)
+            decode_samples.append(
+                DecodeSample(
+                    step_id=step_id,
+                    current_seq_len=check_seq_len,
+                    execution_time=per_token_time,
+                    execution_energy=round_energy / tokens_per_round,
+                    graph_root=None,
+                    kv_cache_tokens=check_seq_len,
+                    mtp=detail,
+                )
+            )
+
+        total_decode_time, total_decode_energy = self._integrate_decode_samples(decode_samples)
+
+        def integrated(key: str, scale: float = 1.0) -> float:
+            return mtp.integrate_samples(sample_points, [scale * item[key] for item in details], decode_len)
+
+        normal_decode_time = integrated("normal_step_s")
+        self.mtp_summary = {
+            "guesses": guesses,
+            "accept_prob": list(mtp_cfg.accept_probs),
+            "layers_per_module": mtp_cfg.layers_per_module,
+            "prefill_mtp_layers": mtp_cfg.prefill_mtp_layers,
+            "head_all_rows": mtp_cfg.head_all_rows,
+            "query_tokens": query_tokens,
+            "tokens_per_round": tokens_per_round,
+            "batch_size": batch_size,
+            "output_tokens": decode_len,
+            "rounds": decode_len / tokens_per_round,
+            "rounds_exact": mtp.expected_rounds(decode_len, mtp_cfg.accept_probs),
+            "decode_time_s": total_decode_time,
+            "normal_decode_time_s": normal_decode_time,
+            "time_per_token_s": total_decode_time / decode_len,
+            "normal_time_per_token_s": normal_decode_time / decode_len,
+            "speedup": normal_decode_time / total_decode_time,
+            # decode_time_s split into its two parts (they add up to it):
+            "check_time_s": integrated("check_s", 1.0 / tokens_per_round),
+            "guess_time_s": integrated("guess_s", guesses / tokens_per_round),
+            "samples": details,
+        }
+
+        return total_decode_time, total_decode_energy, decode_samples
+
     def _generate_sample_points(self) -> List[int]:
         """Generate decode step sample points based on sampling configuration."""
         sample_points = []
@@ -193,8 +339,15 @@ class DecodeGraph(Graph):
         total_seq_len: int,
         gemm_shapes: Dict[str, Tuple[int, ...]],
         query_tokens: int = 1,
+        tag: Optional[str] = None,
+        head_all_rows: bool = False,
     ) -> float:
-        """Execute decode step using appropriate RAPID-LLM execution mode."""
+        """Execute decode step using appropriate RAPID-LLM execution mode.
+
+        ``tag`` (Project 4) names the pass when one sampled position prices several
+        ("normal", "check"); None keeps the normal-decode log line and folder name.
+        ``head_all_rows`` (Project 4) prices the output head for every row of the pass.
+        """
 
         if not self.hw_config or not self.model_config:
             raise RuntimeError("Hardware config and model config are required for decode step execution.")
@@ -211,7 +364,8 @@ class DecodeGraph(Graph):
         base_dir = temp_time_calc.output_dir.rstrip(os.sep)
         sample_dir = None
         if self._debug_graphs_enabled():
-            sample_dir = os.path.join(base_dir, "decode_samples", f"step_{step_id:04d}")
+            sample_name = f"step_{step_id:04d}" if tag is None else f"step_{step_id:04d}_{tag}"
+            sample_dir = os.path.join(base_dir, "decode_samples", sample_name)
             root_dir = os.path.dirname(sample_dir)
             if self._decode_sample_root is None:
                 self._decode_sample_root = root_dir
@@ -230,6 +384,7 @@ class DecodeGraph(Graph):
             total_seq_len=total_seq_len,
             gemm_shapes=gemm_shapes,
             query_tokens=query_tokens,
+            head_all_rows=head_all_rows,
         )
         (
             pipeline_graph,
@@ -259,15 +414,19 @@ class DecodeGraph(Graph):
         )
 
         result = dispatcher.run(temp_time_calc.execution_mode)
+        if tag is None:
+            log_head = f"[decode] sample step {step_id}"
+        else:
+            log_head = f"[mtp] sample step {step_id}, {tag} pass ({query_tokens} token(s) per sequence)"
         if sample_dir:
             temp_time_calc.output_dir = prev_output_dir
             print(
-                f"[decode] sample step {step_id}: seq_len={total_seq_len}, "
+                f"{log_head}: seq_len={total_seq_len}, "
                 f"time={result.total_time:.4f}s, artifacts={sample_dir}"
             )
         else:
             print(
-                f"[decode] sample step {step_id}: seq_len={total_seq_len}, "
+                f"{log_head}: seq_len={total_seq_len}, "
                 f"time={result.total_time:.4f}s"
             )
         return result.total_time, energy

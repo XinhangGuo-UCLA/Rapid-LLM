@@ -1,0 +1,41 @@
+# Model: MiMo-7B base model (dense) with MTP speculative decoding
+# Source: https://huggingface.co/XiaomiMiMo/MiMo-7B-Base
+# Project: 4 (MTP speculative decoding)
+# Note: Same model as mimo_7b_inf.yaml. Added by the Project 4 team as a ready-to-run example:
+#       one point of the required evaluation (batch 32, prompt 2048, output 128, D = 3, p = 0.8).
+#       The project_param.mtp block at the bottom is the only MTP-specific input.
+
+model_param:
+  mode: "LLM"                         # LLM, or GEMM for a single matrix multiply
+  run_type: "inference"               # inference or training
+  model_type: "llama"                 # gpt (GELU MLP), llama (SwiGLU), deepseek_v3 or glm4_moe
+  tied_embeddings: false              # input embedding shared with the output head (memory only)
+  global_batch_size: 32               # sequences served together (B)
+  gradient_accumulation_steps: 1      # training only; leave at 1
+  seq_len: 2176                       # prefill + decode tokens (prompt 2048 + output 128)
+  decode_len: 128                     # decode tokens (output length)
+  hidden_dim: 4096                    # hidden size (H)
+  num_layers: 36                      # transformer layers
+  vocab_size: 151680                  # vocabulary size
+  intermediate_size: 11008            # dense feed-forward width
+  attention:
+    attention_type: "gqa"             # mha, gqa or mla
+    num_heads: 32                     # query heads
+    kv_heads: 8                       # key/value heads
+    use_flashattention: true          # price attention as FlashAttention
+    attention_tile_size: 128          # FlashAttention tile size
+  moe:
+    num_experts: 1                    # experts per MoE layer (1 = dense model)
+    top_k: 1                          # experts used per token
+    moe_intermediate_size: 11008      # feed-forward width of one expert
+    n_shared_experts: 0               # always-on shared experts
+    moe_layer_freq: 1                 # every Nth layer is an MoE layer
+    first_k_dense_replace: 36         # the first k layers are dense
+
+project_param:
+  mtp:
+    guesses: 3                        # D: MTP modules = guesses per round. 0 (or no block) = normal decode
+    accept_prob: 0.8                  # p: chance a guess is right; or one value per guess, e.g. [0.9, 0.8, 0.7]
+    layers_per_module: 1              # transformer layers in each MTP module (optional, default 1)
+    prefill_mtp_layers: true          # MTP layers also read the prompt, so their KV cache covers it (default true)
+    head_all_rows: true               # price the output head for every row of an MTP pass (default true)

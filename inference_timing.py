@@ -29,6 +29,7 @@ from train_timing import (
 from memory_estimation import MemoryEstimator
 from simulate_inference_graph import DecodeSample, InferenceConfig, InferenceEngine
 import llm_util
+import mtp
 import json
 from timing_model import CollectiveType, CommSpec, DirectionTiming, OperationTiming, OperationGroup
 
@@ -55,6 +56,11 @@ class TimeCalculationLLMInference(TimeCalculationLLM):
     def __init__(self, hw_config, model_config, mode, output_dir: Optional[str] = None):
         super().__init__(hw_config, model_config, mode, output_dir)
         self._raw_model_config = model_config
+        # Project 4: validated project_param.mtp block (feature off when absent or guesses == 0).
+        self.mtp_config = mtp.MTPConfig.from_project_param(self.project_param)
+        self.mtp_prefill_overhead = None   # set by calc_time
+        self.mtp_decode_summary = None     # set by calc_decode_time
+        self.mtp_memory = None             # set by MemoryEstimator.build_memory_data
 
     def _build_decode_transformer_results(
         self,
@@ -64,8 +70,14 @@ class TimeCalculationLLMInference(TimeCalculationLLM):
         use_moe_layer: bool,
         gemm_shapes: Optional[Dict[str, Tuple[int, ...]]] = None,
         query_tokens: int = 1,
+        head_all_rows: bool = False,
     ) -> Tuple[Dict[str, OperationTiming], Dict[str, float]]:
-        """Construct transformer timings + node breakdown for a single decode step."""
+        """Construct transformer timings + node breakdown for a single decode step.
+
+        ``query_tokens`` is the number of new tokens per sequence in this call (H2).
+        ``head_all_rows`` (Project 4) prices the output-head GEMM for every row of the
+        call; the default keeps the single-token pricing of normal decode unchanged.
+        """
 
         head_dim = getattr(self, "head_dim", None)
         if head_dim is None:
@@ -138,7 +150,9 @@ class TimeCalculationLLMInference(TimeCalculationLLM):
         mla_decode = str(getattr(self, "attention_type", "mha")).lower() == "mla" and run_type == "inference"
 
 
-        output_seq_len = 1  # tokens per decode call; query_tokens (H2) is threaded but unused
+        # Tokens per decode call (course helper H2). 1 for normal decode; the MTP
+        # checking pass (Project 4) handles D + 1 positions of every sequence at once.
+        output_seq_len = int(query_tokens)
 
         transformer_timings: Dict[str, OperationTiming] = {}
 
@@ -497,6 +511,13 @@ class TimeCalculationLLMInference(TimeCalculationLLM):
             self.hidden_dim,
             self.vocab_size,
         )
+        if head_all_rows:
+            # Project 4. The 4-D shape above makes get_linear_softmax_f price the logits GEMM
+            # for the tokens of one sequence only (the batch dimension is dropped). That is
+            # harmless for one token per sequence at moderate batch, where reading the head's
+            # weights dominates, but not for an MTP check over batch x (D + 1) rows. The 3-D
+            # shape prices every row, as prefill does.
+            linear_shape = (batch_size * output_seq_len, self.hidden_dim, self.vocab_size)
         linear_softmax_f, linear_softmax_mem = self.get_linear_softmax_f(linear_shape)
         if getattr(self, "disable_embedding_unembedding", False):
             linear_softmax_f = 0.0
@@ -565,6 +586,7 @@ class TimeCalculationLLMInference(TimeCalculationLLM):
         total_seq_len: int,
         gemm_shapes: Optional[Dict[str, Tuple[int, ...]]] = None,
         query_tokens: int = 1,
+        head_all_rows: bool = False,
     ):
         moe_layers_active = bool(self.use_moe and any(getattr(self, "moe_layer_mask", []) or []))
         moe_intermediate = self.moe_intermediate_size
@@ -624,6 +646,7 @@ class TimeCalculationLLMInference(TimeCalculationLLM):
             use_moe_layer=False,
             gemm_shapes=decode_gemm_shapes_dense,
             query_tokens=query_tokens,
+            head_all_rows=head_all_rows,
         )
         moe_transformer_timings = None
         moe_node_breakdown = None
@@ -634,6 +657,7 @@ class TimeCalculationLLMInference(TimeCalculationLLM):
                 use_moe_layer=True,
                 gemm_shapes=decode_gemm_shapes_moe,
                 query_tokens=query_tokens,
+                head_all_rows=head_all_rows,
             )
 
         output_act_bytes = decode_gemm_shapes_dense["qkv_proj"][0] * decode_gemm_shapes_dense["qkv_proj"][1] * self.precision_bytes
@@ -660,7 +684,7 @@ class TimeCalculationLLMInference(TimeCalculationLLM):
             moe_node_breakdown=moe_node_breakdown,
             moe_transformer_timings=moe_transformer_timings,
             batch_size=batch_size,
-            seq_len=1,
+            seq_len=query_tokens,
             hidden_dim=self.hidden_dim,
             intermediate_size=self.intermediate_size,
             vocab_size=self.vocab_size,
@@ -870,6 +894,20 @@ class TimeCalculationLLMInference(TimeCalculationLLM):
 
             total_time = result.total_time
 
+            if self.mtp_config.enabled:
+                # Project 4: the D MTP layers also read the prompt, so that their KV cache covers it.
+                mtp_breakdown = node_breakdown
+                if mtp.mtp_layer_is_moe(self) and moe_node_breakdown:
+                    mtp_breakdown = moe_node_breakdown
+                self.mtp_prefill_overhead = mtp.prefill_overhead(
+                    self,
+                    self.mtp_config,
+                    batch_size=batch_size,
+                    prefill_len=prefill_len,
+                    layer_time_f=mtp_breakdown["transformer_time_f"],
+                )
+                total_time += self.mtp_prefill_overhead["total"]
+
             prefill_memory_data = mem_estimator.build_memory_data(
                 mode="inference",
                 batch_size=batch_size,
@@ -886,17 +924,22 @@ class TimeCalculationLLMInference(TimeCalculationLLM):
 
         decode_peak_gb = prefill_peak_gb
         if decode_len > 0:
+            # H2: tokens per decode call for the decode memory peak. Normal decode: 1 token and
+            # a cache of seq_len tokens. Project 4: the last MTP check handles D + 1 positions and
+            # leaves up to D speculative tokens in the cache beyond the final sequence length.
+            decode_query_tokens = self.mtp_config.query_tokens
+            decode_kv_tokens = self.seq_len + self.mtp_config.guesses
             decode_gemm_shapes = llm_util.process_decode_gemm_shapes(
                 self,
                 batch_size=batch_size,
-                current_seq_len=self.seq_len,
+                current_seq_len=decode_kv_tokens,
                 d_model=hidden_dim,
                 num_heads=num_heads,
                 kv_heads=kv_heads,
                 intermediate_size=self.moe_intermediate_size if self.use_moe else intermediate_size,
                 vocab_size=vocab_size,
                 model_type=self.model_type,
-                query_tokens=1,  # H2: tokens per decode call for the decode memory peak
+                query_tokens=decode_query_tokens,
             )
             (
                 decode_pipeline_graph,
@@ -912,9 +955,9 @@ class TimeCalculationLLMInference(TimeCalculationLLM):
                 decode_interconnect_params,
             ), _ = self.prepare_decode_graphs(
                 batch_size=batch_size,
-                total_seq_len=self.seq_len,
+                total_seq_len=decode_kv_tokens,
                 gemm_shapes=decode_gemm_shapes,
-                query_tokens=1,
+                query_tokens=decode_query_tokens,
             )
             decode_dispatcher = LLMExecutionDispatcher(
                 time_calc=self,
@@ -932,9 +975,9 @@ class TimeCalculationLLMInference(TimeCalculationLLM):
             decode_memory_data = mem_estimator.build_memory_data(
                 mode="inference",
                 batch_size=batch_size,
-                seq_len=1,
+                seq_len=decode_query_tokens,
                 gemm_shapes=decode_gemm_shapes,
-                kv_cache_tokens=self.seq_len,
+                kv_cache_tokens=decode_kv_tokens,
             )
             original_pipeline_graph = self.pipeline_graph
             try:
@@ -950,6 +993,9 @@ class TimeCalculationLLMInference(TimeCalculationLLM):
 
         max_peak_gb = max(prefill_peak_gb, decode_peak_gb)
         self.memory_peak_gb = max_peak_gb
+        # Kept for scripts that want the two peaks separately (project4/run_case.py).
+        self.memory_prefill_peak_gb = prefill_peak_gb
+        self.memory_decode_peak_gb = decode_peak_gb
 
         hardware_mem_bytes = getattr(self.DRAM, "size", None)
         if hardware_mem_bytes is None and hasattr(self.hw_config, "tech_config"):
@@ -1041,7 +1087,10 @@ class TimeCalculationLLMInference(TimeCalculationLLM):
 
         # Build decode phase using sample-based approach with real RAPID-LLM integration
         # decode_time, decode_energy, decode_samples = inference_engine._build_decode_graph()
-        return inference_engine._build_decode_graph()
+        decode_result = inference_engine._build_decode_graph()
+        # Project 4: per-round details of the MTP decode (None for normal decode).
+        self.mtp_decode_summary = getattr(inference_engine.decode_graph, "mtp_summary", None)
+        return decode_result
 
     def calc_total_inference_time(self) -> dict:
         """
@@ -1059,6 +1108,11 @@ class TimeCalculationLLMInference(TimeCalculationLLM):
         time_to_first_token = prefill_time
         if decode_samples:
             time_to_first_token += decode_samples[0].execution_time
+        mtp_summary = self.mtp_decode_summary
+        if mtp_summary:
+            # Project 4: a sample holds the time per output token, but the first tokens
+            # of the decode phase arrive together when the first whole round ends.
+            time_to_first_token = prefill_time + mtp_summary["samples"][0]["round_s"]
 
         head_dim = getattr(self, "head_dim", None)
         if head_dim is None:
@@ -1126,7 +1180,7 @@ class TimeCalculationLLMInference(TimeCalculationLLM):
         )
 
 
-        return {
+        inference_timing = {
             "prefill_time": prefill_time,
             "decode_time": decode_time,
             "total_inference_time": total_time,
@@ -1136,6 +1190,16 @@ class TimeCalculationLLMInference(TimeCalculationLLM):
             "kv_cache_decode_fetch_bytes": decode_fetch_bytes,
             "decode_tokens_per_s": decode_rates,
         }
+        if mtp_summary:
+            # Project 4: complete the MTP summary with the prefill and memory parts and report it.
+            if self.mtp_prefill_overhead is not None:
+                mtp_summary["prefill_overhead_s"] = self.mtp_prefill_overhead["total"]
+            if self.mtp_memory is not None:
+                mtp_summary["memory"] = dict(self.mtp_memory)
+            for line in mtp.format_summary(mtp_summary):
+                print(line)
+            inference_timing["mtp"] = mtp_summary
+        return inference_timing
 
     @staticmethod
     def _decode_token_rates(
