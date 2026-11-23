@@ -1,0 +1,13 @@
+batch,setting,tokens_per_round,speedup
+1,"1 MTP layer, acceptance 0.90 (model card)",1.9,1.7563721320109837
+1,"3 MTP layers, acceptance 0.90 / 0.75 / 0.75 (paper; 2nd assumed)",3.0812500000000003,2.4742466829274203
+1,"3 MTP layers, acceptance 0.90 / 0.825 / 0.75 (paper; 2nd assumed)",3.199375,2.5691011703662197
+1,"3 MTP layers, acceptance 0.90 / 0.9 / 0.75 (paper; 2nd assumed)",3.3175,2.6639556578050194
+32,"1 MTP layer, acceptance 0.90 (model card)",1.9,1.7421003722072348
+32,"3 MTP layers, acceptance 0.90 / 0.75 / 0.75 (paper; 2nd assumed)",3.0812500000000003,2.2894172541045608
+32,"3 MTP layers, acceptance 0.90 / 0.825 / 0.75 (paper; 2nd assumed)",3.199375,2.3771859885925446
+32,"3 MTP layers, acceptance 0.90 / 0.9 / 0.75 (paper; 2nd assumed)",3.3175,2.464954723080529
+64,"1 MTP layer, acceptance 0.90 (model card)",1.9,1.6530773298872166
+64,"3 MTP layers, acceptance 0.90 / 0.75 / 0.75 (paper; 2nd assumed)",3.0812500000000003,1.935654522121898
+64,"3 MTP layers, acceptance 0.90 / 0.825 / 0.75 (paper; 2nd assumed)",3.199375,2.009861155931439
+64,"3 MTP layers, acceptance 0.90 / 0.9 / 0.75 (paper; 2nd assumed)",3.3175,2.0840677897409803
