@@ -308,18 +308,20 @@ def figure_batch_slide(rows):
             ax.plot(batches, values, color=color, linewidth=2.2, marker="o", markersize=6.5,
                     markeredgecolor="white", markeredgewidth=1.2, label=f"Prompt {prompt}", zorder=3)
             lowest = min(range(len(values)), key=values.__getitem__)
-            marked = {len(values) - 1: (7, 7, "left", "bottom")}       # the last batch that fits
-            if lowest != len(values) - 1:
-                marked[lowest] = (0, -9, "center", "top")              # and the lowest point, if another
-            for index, (dx, dy, ha, va) in marked.items():
-                ax.annotate(f"{values[index]:.2f}×", xy=(batches[index], values[index]), xytext=(dx, dy),
-                            textcoords="offset points", fontsize=SLIDE_TYPE - 1, color=plots.INK_SECONDARY,
-                            ha=ha, va=va, annotation_clip=False)
+            last = len(values) - 1                                     # the last batch that fits
+            marked = {last: (7, 7, "left", "bottom", f"{prompt}: ")}
+            if lowest != last:
+                marked[lowest] = (0, -9, "center", "top", "")          # and the lowest point, if another
+            for index, (dx, dy, ha, va, prefix) in marked.items():
+                ax.annotate(f"{prefix}{values[index]:.2f}×", xy=(batches[index], values[index]),
+                            xytext=(dx, dy), textcoords="offset points", fontsize=SLIDE_TYPE - 1,
+                            color=plots.INK_SECONDARY, ha=ha, va=va, annotation_clip=False)
         every_batch = sorted({row["batch"] for row in fitting})
         plots.category_axis(ax, every_batch, log2=True, labelled=[1, 4, 16, 64, 256])
-        ax.set_xlim(0.8, 420)
+        ax.set_xlim(0.8, 600)
         ax.set_ylim(1.0, 2.6)
-        plots.legend(ax, size=SLIDE_TYPE - 1, loc="lower left", bbox_to_anchor=(0.0, 0.02), columns=1)
+        plots.legend(ax, size=SLIDE_TYPE - 1, loc="lower left", bbox_to_anchor=(0.0, 0.02), columns=1,
+                     frameon=True, facecolor="white", edgecolor="none", framealpha=1.0)
         plots.save(figure, os.path.join(FIGURES, "slide_batch_p08.png"), right_margin=1.0, top=1.0)
 
 
@@ -341,7 +343,8 @@ def figure_depth_slide(rows):
             ax.set_ylim(0.5, 4.0)
             plots.lines(ax, depths, series, plots.ORDINAL[4], highlight=best, direct_labels=ax is axes[-1],
                         label_size=SLIDE_TYPE - 1)
-            plots.reference_line(ax, 1.0, "normal decode", size=SLIDE_TYPE - 2)
+            plots.reference_line(ax, 1.0, "normal decode", size=SLIDE_TYPE - 1,
+                                 label_color=plots.INK_SECONDARY)
         plots.legend(figure, size=SLIDE_TYPE - 1, extra=[plots.ring_handle("best D")],
                      loc="upper center", bbox_to_anchor=(0.5, 1.0))
         plots.save(figure, os.path.join(FIGURES, "slide_depth.png"), right_margin=0.95, top=0.9)

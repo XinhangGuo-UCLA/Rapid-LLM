@@ -92,12 +92,13 @@ def category_axis(ax, values: Sequence[float], *, log2: bool = False,
     ax.set_xticklabels([f"{value:g}" if value in shown else "" for value in values])
 
 
-def reference_line(ax, y: float, label: str = "", *, on_top: bool = False, size: float = 8.5) -> None:
+def reference_line(ax, y: float, label: str = "", *, on_top: bool = False, size: float = 8.5,
+                   label_color: str = INK_MUTED) -> None:
     """A dashed reference level. ``on_top`` draws it over the marks (for bar charts)."""
     ax.axhline(y, color=INK_MUTED, linewidth=1.0, linestyle=(0, (4, 3)), zorder=5 if on_top else 1)
     if label:
         ax.annotate(label, xy=(0.0, y), xycoords=("axes fraction", "data"), xytext=(4, 3),
-                    textcoords="offset points", fontsize=size, color=INK_MUTED, va="bottom", ha="left")
+                    textcoords="offset points", fontsize=size, color=label_color, va="bottom", ha="left")
 
 
 def lines(ax, x: Sequence[float], series: Dict[str, Sequence[float]], colors: Sequence[str], *,
