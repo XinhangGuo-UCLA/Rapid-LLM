@@ -1,9 +1,10 @@
 #!/usr/bin/env python
-"""Byte-exact regression check for Project 4 (MTP speculative decoding).
+"""Optional check for Project 4 (MTP speculative decoding): nothing changes with MTP off.
 
-The course rule: with our feature off, and with it on in its neutral setting
-(no guesses, D = 0), every number RAPID-LLM prints or writes must stay exactly
-the same as before our changes.
+This is our own check and goes beyond what the course asks for; it is not part
+of reproducing the results (that is reproduce.py). With the feature off, and
+with it on in its neutral setting (no guesses, D = 0), every number RAPID-LLM
+prints or writes should be exactly what it was before our changes.
 
 This script exports the upstream commit we started from into a temporary
 directory, runs the same hardware/model configs through ``run_perf.py`` in that

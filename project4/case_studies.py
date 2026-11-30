@@ -49,6 +49,7 @@ def _mtp_rows(result, extra=None):
         "guesses": summary["guesses"],
         "rows_checked": result["batch_size"] * summary["query_tokens"],
         "normal_ms_per_token": summary["normal_time_per_token_s"] * 1e3,
+        "normal_tokens_per_s": result["batch_size"] / summary["normal_time_per_token_s"],   # whole batch
         "normal_step_ms": first["normal_step_s"] * 1e3,
         "check_ms": first["check_s"] * 1e3,
         "guess_ms": guess * 1e3,
@@ -68,6 +69,7 @@ def _mtp_rows(result, extra=None):
         view = common.at_acceptance(result, prob)
         row[f"speedup_p{prob}"] = view["speedup"]
         row[f"mtp_ms_per_token_p{prob}"] = view["time_per_token_s"] * 1e3
+        row[f"mtp_tokens_per_s_p{prob}"] = result["batch_size"] / view["time_per_token_s"]
     if extra:
         row.update(extra)
     return row
@@ -129,8 +131,8 @@ def figure_batch(rows):
     positions = list(range(len(subset)))
     check = [row["check_over_normal"] for row in subset]
     guesses = [row["guesses_over_normal"] for row in subset]
-    plots.style_axes(ax, title="Cost of one round vs. the tokens it yields (prompt 512, D = 3)",
-                     xlabel="Batch size", ylabel="Normal decode steps")
+    plots.style_axes(ax, title="Cost of one round vs. the tokens it yields",
+                     xlabel="Batch size (prompt 512, D = 3)", ylabel="Normal decode steps")
     ax.bar(positions, check, width=0.62, color=plots.CATEGORICAL[0], edgecolor=plots.SURFACE, linewidth=1.5,
            label="check of 4 positions", zorder=3)
     ax.bar(positions, guesses, width=0.62, bottom=check, color=plots.CATEGORICAL[1], edgecolor=plots.SURFACE,
@@ -212,7 +214,7 @@ def figure_anatomy(rows):
 # Study: depth
 # ---------------------------------------------------------------------------
 
-DEPTHS = (1, 2, 3, 4, 5, 6, 8)
+DEPTHS = (1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 16)   # far enough for every curve to pass its maximum
 DEPTH_BATCHES = (1, 32, 64)
 DEPTH_PROMPT = 2048
 
@@ -248,9 +250,10 @@ def study_depth(jobs):
 
 
 def best_depths(rows):
+    """Best D per batch and acceptance, among the depths that fit in memory."""
     best = []
     for batch in DEPTH_BATCHES:
-        subset = [row for row in rows if row["batch"] == batch]
+        subset = [row for row in rows if row["batch"] == batch and row["fits_80gib"]]
         entry = {"batch": batch}
         for prob in ACCEPTANCES:
             top = max(subset, key=lambda row: row[f"speedup_p{prob}"])
@@ -265,7 +268,7 @@ def figure_depth(rows):
 
     figure, axes = plots.new_figure(len(DEPTH_BATCHES), width=10.4, height=4.4)
     for ax, batch in zip(axes, DEPTH_BATCHES):
-        subset = [row for row in rows if row["batch"] == batch]
+        subset = [row for row in rows if row["batch"] == batch and row["fits_80gib"]]   # only depths that fit
         depths = [row["guesses"] for row in subset]
         series = {f"p = {prob}": [row[f"speedup_p{prob}"] for row in subset] for prob in ACCEPTANCES}
         best = {name: max(range(len(values)), key=values.__getitem__) for name, values in series.items()}
@@ -322,7 +325,7 @@ def figure_hardware(rows):
         if row["hardware"] not in labels:
             labels.append(row["hardware"])
     figure, (ax,) = plots.new_figure(1, width=9.0, height=4.4)
-    plots.style_axes(ax, title="MTP speedup by hardware (MiMo-7B, prompt 2048, D = 3, p = 0.8)",
+    plots.style_axes(ax, title="MTP speedup by hardware", xlabel="MiMo-7B, prompt 2048, D = 3, p = 0.8",
                      ylabel="Speedup over normal decode (dashed: no gain)")
     width = 0.26
     colors = plots.ORDINAL[3]
@@ -337,7 +340,7 @@ def figure_hardware(rows):
                 ax.annotate(f"{value:.2f}x", xy=(x, value), xytext=(0, 3), textcoords="offset points",
                             ha="center", va="bottom", fontsize=8.5, color=plots.INK_SECONDARY)
     ax.set_xticks(range(len(labels)))
-    ax.set_xticklabels([label.replace(", ", "\n") for label in labels])
+    ax.set_xticklabels([label.replace(", ", "\n").replace("memory bandwidth", "memory\nbandwidth") for label in labels])
     ax.set_ylim(0, 3.0)
     plots.reference_line(ax, 1.0, on_top=True)
     plots.legend(ax, loc="lower right", bbox_to_anchor=(1.0, 1.0))
@@ -475,28 +478,35 @@ def render_summary(data) -> str:
             "",
             "![speedup vs batch](figures/batch_speedup.png)",
             "",
-            "A round is one check of D + 1 = 4 positions plus 3 guesses. `check / normal` is the cost of that",
-            "check relative to a normal one-token decode step; `round / normal` adds the guesses.",
-            "MTP is faster than normal decode exactly when a round yields more tokens than `round / normal`.",
+            "A round is one check of D + 1 = 4 positions plus 3 guesses. `check_over_normal` is the cost of that",
+            "check relative to a normal one-token decode step; `round_over_normal` adds the guesses. MTP is",
+            "faster than normal decode exactly when a round yields more tokens than `round_over_normal`. The two",
+            "`tokens_per_s` columns are for the whole batch: normal decode, and MTP at p = 0.8.",
             "",
             common.markdown_table(
                 rows,
                 ["prompt", "batch", "rows_checked", "check_over_normal", "round_over_normal", "speedup_p0.6",
-                 "speedup_p0.8", "speedup_p0.9", "break_even_p", "fits_80gib"],
+                 "speedup_p0.8", "speedup_p0.9", "break_even_p", "normal_tokens_per_s", "mtp_tokens_per_s_p0.8",
+                 "fits_80gib"],
                 {"check_over_normal": ".3f", "round_over_normal": ".3f", "speedup_p0.6": ".2f",
-                 "speedup_p0.8": ".2f", "speedup_p0.9": ".2f", "break_even_p": ".2f"},
+                 "speedup_p0.8": ".2f", "speedup_p0.9": ".2f", "break_even_p": ".2f",
+                 "normal_tokens_per_s": ".0f", "mtp_tokens_per_s_p0.8": ".0f"},
             ),
             "",
             "![cost of a round](figures/batch_round_cost.png)",
             "",
         ]
-        small = next(row for row in rows if row["prompt"] == 512 and row["batch"] == 1)
-        large = [row for row in rows if row["prompt"] == 512][-1]
+        short = [row for row in rows if row["prompt"] == 512]
+        small, large = short[0], short[-1]
+        slowest = min(short, key=lambda row: row["speedup_p0.8"])
         out += [
             f"- At batch 1 the 4-position check costs {small['check_over_normal']:.3f}x a normal step: the step is spent",
             "  reading weights, and three more rows of arithmetic are free.",
-            f"- At batch {large['batch']} ({large['rows_checked']} rows) the check costs {large['check_over_normal']:.2f}x a normal step and a",
-            f"  whole round {large['round_over_normal']:.2f}x. The speedup at p = 0.8 falls from {small['speedup_p0.8']:.2f}x to {large['speedup_p0.8']:.2f}x.",
+            f"- The speedup is lowest at batch {slowest['batch']} ({slowest['rows_checked']} rows), where the check costs "
+            f"{slowest['check_over_normal']:.2f}x a normal step",
+            f"  and a whole round {slowest['round_over_normal']:.2f}x: at p = 0.8 it falls from {small['speedup_p0.8']:.2f}x to "
+            f"{slowest['speedup_p0.8']:.2f}x"
+            + (f" ({large['speedup_p0.8']:.2f}x at batch {large['batch']}, the largest simulated)." if large is not slowest else "."),
         ]
         for prob in (0.6, 0.8):
             crossing = _first_below_one(rows, 512, prob)
@@ -506,10 +516,18 @@ def render_summary(data) -> str:
                 out.append(f"- With p = {prob}, MTP stays faster than normal decode up to batch {large['batch']} (prompt 512).")
         out += [
             f"- The acceptance needed to break even rises from {small['break_even_p']:.2f} at batch 1 to "
-            f"{large['break_even_p']:.2f} at batch {large['batch']}." if large["break_even_p"] is not None else
-            f"- At batch {large['batch']} no acceptance below 1 breaks even.",
-            "",
+            f"{slowest['break_even_p']:.2f} at batch {slowest['batch']}." if slowest["break_even_p"] is not None else
+            f"- At batch {slowest['batch']} no acceptance below 1 breaks even.",
         ]
+        middle = [row for row in rows if row["prompt"] == 2048 and row["fits_80gib"]]
+        if middle:
+            out += [
+                f"- Throughput still grows with the batch. At prompt 2048 and batch {middle[0]['batch']}: "
+                f"{middle[0]['normal_tokens_per_s']:.0f} tokens/s with normal decode and",
+                f"  {middle[0]['mtp_tokens_per_s_p0.8']:.0f} with MTP at p = 0.8; at batch {middle[-1]['batch']}: "
+                f"{middle[-1]['normal_tokens_per_s']:.0f} and {middle[-1]['mtp_tokens_per_s_p0.8']:.0f}.",
+            ]
+        out.append("")
         long_rows = [row for row in rows if row["prompt"] == 8192]
         fitting = [row for row in long_rows if row["fits_80gib"]]
         if fitting:
@@ -530,9 +548,9 @@ def render_summary(data) -> str:
                 out += [
                     f"- At the same batch a longer context makes the check slightly dearer: at batch 16 it costs "
                     f"{pair[1]['check_over_normal']:.3f}x a",
-                    f"  normal step, against {pair[0]['check_over_normal']:.3f}x at prompt 2048. The attention over the KV cache is the part",
-                    "  of a call that grows with the number of queries while the weights are still read once (section 2),",
-                    "  and it is a larger share of a step when the context is longer.",
+                    f"  normal step, against {pair[0]['check_over_normal']:.3f}x at prompt 2048. Attention is a larger part of a step when the",
+                    "  context is longer, and it is the part that four queries make dearer while the weight multiplies",
+                    "  still cost the same (section 2).",
                 ]
             out.append("")
         out += [
@@ -563,9 +581,11 @@ def render_summary(data) -> str:
             ),
             "",
         ]
+        attention_growth = []
         for batch in ANATOMY_BATCHES:
             one = next(row for row in rows if row["batch"] == batch and row["tokens_per_call"] == 1)
             four = next(row for row in rows if row["batch"] == batch and row["tokens_per_call"] == 4)
+            attention_growth.append((four["attention_ms"] / one["attention_ms"] - 1.0) * 100.0)
             out.append(
                 f"- Batch {batch}: weight matrix multiplies {one['weights_ms']:.1f} -> {four['weights_ms']:.1f} ms "
                 f"({four['weights_ms'] / one['weights_ms']:.2f}x), attention over the KV cache "
@@ -576,28 +596,54 @@ def render_summary(data) -> str:
             "Two things are shared by the four positions of a check: the weights (read from memory once per",
             "call) and each sequence's KV cache (read once per call). While a weight matrix multiply has few",
             "rows (batch x tokens per call), reading the weights dominates and more rows are free. With more",
-            "rows the arithmetic dominates and the time grows with the row count. The KV-cache read grows with",
-            "the batch but not with the tokens per call, which is why a 4-position check never costs 4x.",
+            "rows the arithmetic dominates and the time grows with the row count. The attention part grows with",
+            "the batch, because every sequence has its own KV cache, but four queries instead of one add only",
+            f"{min(attention_growth):.0f}% to {max(attention_growth):.0f}% to it. That is why a 4-position check never costs 4x.",
             "",
         ]
 
     if "depth" in data:
         rows, published = data["depth"]
+        best = best_depths(rows)
+        notes = []
+        left_out = sorted({(row["batch"], row["guesses"]) for row in rows if not row["fits_80gib"]})
+        if left_out:
+            notes.append("Not counted, because the MTP modules no longer fit in 80 GiB: "
+                         + ", ".join(f"batch {batch} with D = {depth}" for batch, depth in left_out) + ".")
+        at_edge = [
+            (entry["batch"], prob) for entry in best for prob in ACCEPTANCES
+            if entry[f"best_D_p{prob}"] == max(row["guesses"] for row in rows
+                                               if row["batch"] == entry["batch"] and row["fits_80gib"])
+        ]
+        if at_edge:
+            notes.append("Still rising at the largest D that was simulated and fits: "
+                         + ", ".join(f"batch {batch} at p = {prob}" for batch, prob in at_edge) + ".")
+        bumpy = []
+        for batch in DEPTH_BATCHES:
+            values = [row["speedup_p0.8"] for row in rows if row["batch"] == batch and row["fits_80gib"]]
+            peaks = sum(1 for i in range(1, len(values) - 1) if values[i - 1] < values[i] > values[i + 1])
+            if peaks > 1:
+                bumpy.append(str(batch))
+        if bumpy:
+            notes.append(f"The curves are not smooth at batch {' and '.join(bumpy)}: the cost of a check does not rise "
+                         "evenly with its number of rows, batch x (D + 1) (`check_over_normal` in `depth.csv`).")
         out += [
             "## 3. Depth: how many tokens should MTP guess?",
             "",
             "![speedup vs D](figures/depth_speedup.png)",
             "",
+            f"D was simulated at {', '.join(str(depth) for depth in sorted({row['guesses'] for row in rows}))}. "
             "Best D for each batch and acceptance (prompt 2048):",
             "",
             common.markdown_table(
-                best_depths(rows),
+                best,
                 ["batch"] + [f"best_D_p{prob}" for prob in ACCEPTANCES] + [f"best_speedup_p{prob}" for prob in ACCEPTANCES],
                 {f"best_speedup_p{prob}": ".2f" for prob in ACCEPTANCES},
             ),
             "",
             "The marginal guess adds p^D tokens but always costs one more guess and one more checked position,",
             "so the best D grows with the acceptance and shrinks with the batch.",
+            *notes,
             "",
             "### What the published MiMo-7B acceptance rates would give",
             "",
@@ -755,11 +801,17 @@ def main(argv=None) -> int:
         if "hardware" in data:
             figure_hardware(data["hardware"])
 
-    text = render_summary(data)
-    path = os.path.join(common.RESULTS_DIR, "case_studies.md")
-    with open(path, "w", encoding="utf-8", newline="\n") as handle:
-        handle.write(text)
-    print(f"wrote {os.path.relpath(path, common.REPO_ROOT)}")
+    # The written summary covers all six studies, so it is rewritten only when the rows of all of
+    # them are at hand: after a full run, or after single studies once a full run has been made here.
+    path = os.path.relpath(os.path.join(common.RESULTS_DIR, "case_studies.md"), common.REPO_ROOT)
+    missing = [name for name in STUDIES if name not in data]
+    if missing:
+        print(f"{path} left as it is: it is rewritten once all studies have been run in this clone "
+              f"(not run yet: {', '.join(missing)}). Run this script without arguments, or reproduce.py.")
+        return 0
+    with open(os.path.join(common.REPO_ROOT, path), "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(render_summary(data))
+    print(f"wrote {path}")
     return 0
 
 

@@ -96,6 +96,10 @@ def tabulate(results):
                     "mtp_prefill_s": run["prefill_time_s"],
                     "normal_ttft_s": normal["time_to_first_token_s"],
                     "mtp_ttft_s": run["time_to_first_token_s"],
+                    # The whole request: prefill plus the decode of all output tokens.
+                    "normal_request_s": normal["total_time_s"],
+                    "mtp_request_s": run["total_time_s"],
+                    "request_speedup": normal["total_time_s"] / run["total_time_s"],
                 })
     return rows
 
@@ -104,9 +108,9 @@ def render_markdown(rows) -> str:
     timing = common.markdown_table(
         rows,
         ["batch", "output", "p", "tokens_per_round", "normal_ms_per_token", "mtp_ms_per_token", "speedup",
-         "normal_peak_gib", "mtp_peak_gib"],
+         "normal_tokens_per_s", "mtp_tokens_per_s", "normal_peak_gib", "mtp_peak_gib"],
         {"tokens_per_round": ".3f", "normal_ms_per_token": ".3f", "mtp_ms_per_token": ".3f", "speedup": ".3f",
-         "normal_peak_gib": ".2f", "mtp_peak_gib": ".2f"},
+         "normal_tokens_per_s": ".0f", "mtp_tokens_per_s": ".0f", "normal_peak_gib": ".2f", "mtp_peak_gib": ".2f"},
     )
     rounds = common.markdown_table(
         [row for row in rows if row["p"] == ACCEPT_PROBS[0]],
@@ -117,11 +121,19 @@ def render_markdown(rows) -> str:
     memory = common.markdown_table(
         [row for row in rows if row["p"] == ACCEPT_PROBS[0]],
         ["batch", "output", "normal_peak_gib", "mtp_peak_gib", "normal_decode_peak_gib", "mtp_decode_peak_gib",
-         "mtp_weights_gib", "mtp_kv_cache_gib", "fits_80gib", "normal_prefill_s", "mtp_prefill_s"],
+         "mtp_weights_gib", "mtp_kv_cache_gib", "fits_80gib"],
         {"normal_peak_gib": ".2f", "mtp_peak_gib": ".2f", "normal_decode_peak_gib": ".2f",
-         "mtp_decode_peak_gib": ".2f", "mtp_weights_gib": ".2f", "mtp_kv_cache_gib": ".2f",
-         "normal_prefill_s": ".3f", "mtp_prefill_s": ".3f"},
+         "mtp_decode_peak_gib": ".2f", "mtp_weights_gib": ".2f", "mtp_kv_cache_gib": ".2f"},
     )
+    request = common.markdown_table(
+        rows,
+        ["batch", "output", "p", "normal_prefill_s", "mtp_prefill_s", "normal_request_s", "mtp_request_s",
+         "request_speedup", "speedup"],
+        {"normal_prefill_s": ".3f", "mtp_prefill_s": ".3f", "normal_request_s": ".3f", "mtp_request_s": ".3f",
+         "request_speedup": ".3f", "speedup": ".3f"},
+    )
+    vocabulary = common.load_model()["model_param"]["vocab_size"]
+    logits_gib = PROMPT * vocabulary * 2 / 2 ** 30          # bf16: 2 bytes per value
     return "\n".join([
         "# Project 4: required evaluation",
         "",
@@ -130,8 +142,9 @@ def render_markdown(rows) -> str:
         "",
         "## Time per output token, speedup and peak memory",
         "",
-        "Times are per sequence (all sequences of the batch advance together). Peak memory is the",
-        "larger of the prefill peak and the decode peak, per GPU, in GiB.",
+        "Times are per sequence: the time one sequence takes to gain one output token (with MTP, on",
+        "average over the rounds). `tokens_per_s` is for the whole batch. Peak memory is the larger of the",
+        "prefill peak and the decode peak, per GPU, in GiB.",
         "",
         timing,
         "",
@@ -142,13 +155,22 @@ def render_markdown(rows) -> str:
         "",
         rounds,
         "",
-        "## Memory and prefill",
+        "## Memory",
         "",
-        "The MTP columns include the three MTP layers, their projections and their KV cache. The",
-        "peak is set by prefill at these workloads. The MTP layers also read the prompt, which adds",
-        "to the prefill time.",
+        "The MTP columns include the three MTP layers, their projections and their KV cache. The peak is",
+        "set by prefill at these workloads: the simulator's prefill peak holds the logits of every prompt",
+        f"token ({logits_gib:.2f} GiB per sequence here) on top of the weights and the KV cache. The decode",
+        "peaks are far lower.",
         "",
         memory,
+        "",
+        "## Prefill and the whole request",
+        "",
+        "The MTP layers also read the prompt, which adds to the prefill time. A request is prefill plus the",
+        "decode of all output tokens. With a prompt of 2048 tokens most of a request is prefill, so the",
+        "whole request (`request_speedup`) gains less than decode alone (`speedup`).",
+        "",
+        request,
         "",
     ])
 

@@ -64,7 +64,7 @@ def simulate(hardware_config: str, model_config: str, *, keep_log: bool = False)
         "decode_time_s": decode_time,
         "total_time_s": float(timing["total_inference_time"]),
         "time_to_first_token_s": float(timing["time_to_first_token"]),
-        # Per sequence: every sequence of the batch advances together.
+        # Per sequence: the time one sequence takes to gain one output token (with MTP, on average).
         "time_per_output_token_s": decode_time / output_tokens if output_tokens else None,
         # Whole batch.
         "tokens_per_s": batch * output_tokens / decode_time if decode_time > 0 else None,

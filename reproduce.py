@@ -12,7 +12,7 @@ runs, in order:
                                       modelling.csv, slowest_sequence.csv, case_studies.md
                                       and figures/*.png
 
-About 100 simulations in total. They run in parallel (half the cores by default): 10 to 20 minutes
+116 simulations in total. They run in parallel (half the cores by default): 10 to 20 minutes
 with 16 at a time on our laptop. Every simulation is deterministic, so the outputs are identical
 from run to run.
 

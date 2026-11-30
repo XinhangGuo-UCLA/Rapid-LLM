@@ -386,6 +386,21 @@ def test_memory_adds_the_modules_and_their_kv_cache(tmp_path, monkeypatch):
     assert bare["mtp"]["prefill_overhead_s"] == 0.0
 
 
+def test_modules_that_skip_the_prompt_guess_over_the_generated_tokens_only(tmp_path, monkeypatch):
+    full_dir, bare_dir = tmp_path / "full", tmp_path / "bare"
+    full_dir.mkdir()
+    bare_dir.mkdir()
+    block = {"guesses": 3, "accept_prob": 0.8}
+    _, full = _run(full_dir, monkeypatch, batch=16, prompt=1024, mtp_block=block)
+    _, bare = _run(bare_dir, monkeypatch, batch=16, prompt=1024, mtp_block=dict(block, prefill_mtp_layers=False))
+    for a, b in zip(full["mtp"]["samples"], bare["mtp"]["samples"]):
+        assert b["normal_step_s"] == a["normal_step_s"] and b["check_s"] == a["check_s"]
+        assert b["guess_projection_s"] == a["guess_projection_s"] and b["guess_head_s"] == a["guess_head_s"]
+        assert b["guess_layer_s"] < a["guess_layer_s"]          # far fewer keys in the module's own KV cache
+    assert bare["mtp"]["speedup"] > full["mtp"]["speedup"]
+    assert bare["prefill_time"] < full["prefill_time"]
+
+
 def test_layers_per_module_scales_the_layer_part_of_a_guess(tmp_path, monkeypatch):
     one_dir, two_dir = tmp_path / "one", tmp_path / "two"
     one_dir.mkdir()

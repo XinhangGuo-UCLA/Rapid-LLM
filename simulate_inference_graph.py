@@ -247,7 +247,10 @@ class DecodeGraph(Graph):
                 mode="LLM",
                 output_dir="./output/LLM/",
             )
-            guess = mtp.price_guess(guess_calc, mtp_cfg, batch_size=batch_size, total_seq_len=normal_seq_len)
+            # A guess attends over the MTP layer's own KV cache: the whole context, or only the
+            # generated tokens when the MTP layers do not read the prompt (prefill_mtp_layers: false).
+            guess_keys = mtp.kv_tokens_of_mtp_layer(mtp_cfg, kv_tokens=normal_seq_len, prefill_len=self.config.seq_len)
+            guess = mtp.price_guess(guess_calc, mtp_cfg, batch_size=batch_size, total_seq_len=max(1, guess_keys))
 
             round_time = check_time + guesses * guess["total"]
             round_energy = check_energy + guesses * guess["energy"]

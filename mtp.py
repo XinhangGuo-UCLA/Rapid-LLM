@@ -35,7 +35,8 @@ All inputs live in the model YAML, next to ``model_param`` (course helper H1)::
 that cache to cover the prompt, the layer has to process the prompt during
 prefill, which costs D extra layers (plus projections) of prefill time and D
 layers of prompt KV cache. Set it to false to model modules that only ever see
-the generated tokens.
+the generated tokens: no extra prefill, a cache that holds the generated tokens
+only, and guesses that attend over those tokens only.
 
 ``head_all_rows``: the unmodified decode step prices the output-head GEMM for
 the tokens of one sequence, whatever the batch (prefill prices all rows). With

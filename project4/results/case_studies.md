@@ -7,43 +7,46 @@ unless stated, output 128 tokens. Speedup is normal decode time divided by MTP d
 
 ![speedup vs batch](figures/batch_speedup.png)
 
-A round is one check of D + 1 = 4 positions plus 3 guesses. `check / normal` is the cost of that
-check relative to a normal one-token decode step; `round / normal` adds the guesses.
-MTP is faster than normal decode exactly when a round yields more tokens than `round / normal`.
+A round is one check of D + 1 = 4 positions plus 3 guesses. `check_over_normal` is the cost of that
+check relative to a normal one-token decode step; `round_over_normal` adds the guesses. MTP is
+faster than normal decode exactly when a round yields more tokens than `round_over_normal`. The two
+`tokens_per_s` columns are for the whole batch: normal decode, and MTP at p = 0.8.
 
-| prompt | batch | rows_checked | check_over_normal | round_over_normal | speedup_p0.6 | speedup_p0.8 | speedup_p0.9 | break_even_p | fits_80gib |
-|---|---|---|---|---|---|---|---|---|---|
-| 512 | 1 | 4 | 1.002 | 1.245 | 1.75 | 2.37 | 2.76 | 0.20 | True |
-| 512 | 8 | 32 | 1.015 | 1.250 | 1.74 | 2.36 | 2.75 | 0.20 | True |
-| 512 | 32 | 128 | 1.142 | 1.357 | 1.60 | 2.18 | 2.54 | 0.27 | True |
-| 512 | 64 | 256 | 1.516 | 1.705 | 1.28 | 1.73 | 2.02 | 0.43 | True |
-| 512 | 96 | 384 | 1.661 | 1.832 | 1.19 | 1.61 | 1.88 | 0.48 | True |
-| 512 | 128 | 512 | 1.788 | 1.945 | 1.12 | 1.52 | 1.77 | 0.53 | True |
-| 512 | 192 | 768 | 1.936 | 2.087 | 1.04 | 1.41 | 1.65 | 0.57 | True |
-| 512 | 256 | 1024 | 1.883 | 2.035 | 1.07 | 1.45 | 1.69 | 0.56 | True |
-| 2048 | 1 | 4 | 1.004 | 1.245 | 1.75 | 2.37 | 2.76 | 0.20 | True |
-| 2048 | 4 | 16 | 1.015 | 1.249 | 1.74 | 2.36 | 2.75 | 0.20 | True |
-| 2048 | 8 | 32 | 1.028 | 1.253 | 1.74 | 2.36 | 2.74 | 0.20 | True |
-| 2048 | 16 | 64 | 1.050 | 1.261 | 1.73 | 2.34 | 2.73 | 0.21 | True |
-| 2048 | 32 | 128 | 1.157 | 1.346 | 1.62 | 2.19 | 2.56 | 0.26 | True |
-| 2048 | 48 | 192 | 1.246 | 1.420 | 1.53 | 2.08 | 2.42 | 0.30 | True |
-| 2048 | 64 | 256 | 1.431 | 1.592 | 1.37 | 1.85 | 2.16 | 0.39 | True |
-| 8192 | 1 | 4 | 1.012 | 1.247 | 1.74 | 2.37 | 2.76 | 0.20 | True |
-| 8192 | 4 | 16 | 1.040 | 1.255 | 1.73 | 2.35 | 2.74 | 0.20 | True |
-| 8192 | 8 | 32 | 1.068 | 1.263 | 1.72 | 2.34 | 2.72 | 0.21 | True |
-| 8192 | 16 | 64 | 1.103 | 1.274 | 1.71 | 2.32 | 2.70 | 0.22 | True |
-| 8192 | 18 | 72 | 1.110 | 1.275 | 1.71 | 2.31 | 2.70 | 0.22 | True |
-| 8192 | 19 | 76 | 1.118 | 1.279 | 1.70 | 2.31 | 2.69 | 0.22 | False |
+| prompt | batch | rows_checked | check_over_normal | round_over_normal | speedup_p0.6 | speedup_p0.8 | speedup_p0.9 | break_even_p | normal_tokens_per_s | mtp_tokens_per_s_p0.8 | fits_80gib |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 512 | 1 | 4 | 1.002 | 1.245 | 1.75 | 2.37 | 2.76 | 0.20 | 82 | 193 | True |
+| 512 | 8 | 32 | 1.015 | 1.250 | 1.74 | 2.36 | 2.75 | 0.20 | 615 | 1453 | True |
+| 512 | 32 | 128 | 1.142 | 1.357 | 1.60 | 2.18 | 2.54 | 0.27 | 2061 | 4484 | True |
+| 512 | 64 | 256 | 1.516 | 1.705 | 1.28 | 1.73 | 2.02 | 0.43 | 3386 | 5863 | True |
+| 512 | 96 | 384 | 1.661 | 1.832 | 1.19 | 1.61 | 1.88 | 0.48 | 4310 | 6944 | True |
+| 512 | 128 | 512 | 1.788 | 1.945 | 1.12 | 1.52 | 1.77 | 0.53 | 4732 | 7180 | True |
+| 512 | 192 | 768 | 1.936 | 2.087 | 1.04 | 1.41 | 1.65 | 0.57 | 5425 | 7674 | True |
+| 512 | 256 | 1024 | 1.883 | 2.035 | 1.07 | 1.45 | 1.69 | 0.56 | 5476 | 7942 | True |
+| 2048 | 1 | 4 | 1.004 | 1.245 | 1.75 | 2.37 | 2.76 | 0.20 | 81 | 192 | True |
+| 2048 | 4 | 16 | 1.015 | 1.249 | 1.74 | 2.36 | 2.75 | 0.20 | 307 | 725 | True |
+| 2048 | 8 | 32 | 1.028 | 1.253 | 1.74 | 2.36 | 2.74 | 0.20 | 575 | 1354 | True |
+| 2048 | 16 | 64 | 1.050 | 1.261 | 1.73 | 2.34 | 2.73 | 0.21 | 1021 | 2390 | True |
+| 2048 | 32 | 128 | 1.157 | 1.346 | 1.62 | 2.19 | 2.56 | 0.26 | 1667 | 3657 | True |
+| 2048 | 48 | 192 | 1.246 | 1.420 | 1.53 | 2.08 | 2.42 | 0.30 | 2113 | 4394 | True |
+| 2048 | 64 | 256 | 1.431 | 1.592 | 1.37 | 1.85 | 2.16 | 0.39 | 2440 | 4525 | True |
+| 8192 | 1 | 4 | 1.012 | 1.247 | 1.74 | 2.37 | 2.76 | 0.20 | 78 | 184 | True |
+| 8192 | 4 | 16 | 1.040 | 1.255 | 1.73 | 2.35 | 2.74 | 0.20 | 269 | 633 | True |
+| 8192 | 8 | 32 | 1.068 | 1.263 | 1.72 | 2.34 | 2.72 | 0.21 | 455 | 1063 | True |
+| 8192 | 16 | 64 | 1.103 | 1.274 | 1.71 | 2.32 | 2.70 | 0.22 | 696 | 1612 | True |
+| 8192 | 18 | 72 | 1.110 | 1.275 | 1.71 | 2.31 | 2.70 | 0.22 | 739 | 1710 | True |
+| 8192 | 19 | 76 | 1.118 | 1.279 | 1.70 | 2.31 | 2.69 | 0.22 | 762 | 1759 | False |
 
 ![cost of a round](figures/batch_round_cost.png)
 
 - At batch 1 the 4-position check costs 1.002x a normal step: the step is spent
   reading weights, and three more rows of arithmetic are free.
-- At batch 256 (1024 rows) the check costs 1.88x a normal step and a
-  whole round 2.04x. The speedup at p = 0.8 falls from 2.37x to 1.45x.
+- The speedup is lowest at batch 192 (768 rows), where the check costs 1.94x a normal step
+  and a whole round 2.09x: at p = 0.8 it falls from 2.37x to 1.41x (1.45x at batch 256, the largest simulated).
 - With p = 0.6, MTP stays faster than normal decode up to batch 256 (prompt 512).
 - With p = 0.8, MTP stays faster than normal decode up to batch 256 (prompt 512).
-- The acceptance needed to break even rises from 0.20 at batch 1 to 0.56 at batch 256.
+- The acceptance needed to break even rises from 0.20 at batch 1 to 0.57 at batch 192.
+- Throughput still grows with the batch. At prompt 2048 and batch 1: 81 tokens/s with normal decode and
+  192 with MTP at p = 0.8; at batch 64: 2440 and 4525.
 
 With a prompt of 8192 tokens, memory sets the limit before compute does:
 
@@ -51,9 +54,9 @@ With a prompt of 8192 tokens, memory sets the limit before compute does:
 - A check then has at most 72 rows, too few to make the weight multiplies compute-bound, so the
   speedup at p = 0.8 only moves from 2.37x at batch 1 to 2.31x at batch 18.
 - At the same batch a longer context makes the check slightly dearer: at batch 16 it costs 1.103x a
-  normal step, against 1.050x at prompt 2048. The attention over the KV cache is the part
-  of a call that grows with the number of queries while the weights are still read once (section 2),
-  and it is a larger share of a step when the context is longer.
+  normal step, against 1.050x at prompt 2048. Attention is a larger part of a step when the
+  context is longer, and it is the part that four queries make dearer while the weight multiplies
+  still cost the same (section 2).
 
 Guess cost at prompt 2048 (one guess = projection + one transformer layer + shared output head):
 
@@ -90,23 +93,26 @@ prompt 2048, split into the three kinds of work in a call. Times are for all 36 
 Two things are shared by the four positions of a check: the weights (read from memory once per
 call) and each sequence's KV cache (read once per call). While a weight matrix multiply has few
 rows (batch x tokens per call), reading the weights dominates and more rows are free. With more
-rows the arithmetic dominates and the time grows with the row count. The KV-cache read grows with
-the batch but not with the tokens per call, which is why a 4-position check never costs 4x.
+rows the arithmetic dominates and the time grows with the row count. The attention part grows with
+the batch, because every sequence has its own KV cache, but four queries instead of one add only
+3% to 15% to it. That is why a 4-position check never costs 4x.
 
 ## 3. Depth: how many tokens should MTP guess?
 
 ![speedup vs D](figures/depth_speedup.png)
 
-Best D for each batch and acceptance (prompt 2048):
+D was simulated at 1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 16. Best D for each batch and acceptance (prompt 2048):
 
 | batch | best_D_p0.6 | best_D_p0.7 | best_D_p0.8 | best_D_p0.9 | best_speedup_p0.6 | best_speedup_p0.7 | best_speedup_p0.8 | best_speedup_p0.9 |
 |---|---|---|---|---|---|---|---|---|
-| 1 | 3 | 4 | 6 | 8 | 1.75 | 2.10 | 2.66 | 3.72 |
+| 1 | 3 | 4 | 6 | 10 | 1.75 | 2.10 | 2.66 | 3.79 |
 | 32 | 2 | 3 | 5 | 5 | 1.66 | 1.88 | 2.28 | 2.89 |
 | 64 | 2 | 2 | 4 | 5 | 1.49 | 1.67 | 1.91 | 2.42 |
 
 The marginal guess adds p^D tokens but always costs one more guess and one more checked position,
 so the best D grows with the acceptance and shrinks with the batch.
+Not counted, because the MTP modules no longer fit in 80 GiB: batch 64 with D = 16.
+The curves are not smooth at batch 32 and 64: the cost of a check does not rise evenly with its number of rows, batch x (D + 1) (`check_over_normal` in `depth.csv`).
 
 ### What the published MiMo-7B acceptance rates would give
 
@@ -179,8 +185,8 @@ Prompt 2048, D = 3, p = 0.8. `speedup_change_percent` is relative to the default
 | default | 64 | 1.854 | +0.0 | 8.309 | 8.350 | 71.91 |
 | output head priced as in unmodified decode (head_all_rows: false) | 32 | 2.198 | +0.2 | 4.158 | 4.183 | 43.64 |
 | output head priced as in unmodified decode (head_all_rows: false) | 64 | 1.878 | +1.3 | 8.309 | 8.350 | 71.91 |
-| MTP layers never read the prompt (prefill_mtp_layers: false) | 32 | 2.193 | +0.0 | 3.822 | 3.847 | 42.89 |
-| MTP layers never read the prompt (prefill_mtp_layers: false) | 64 | 1.854 | +0.0 | 7.637 | 7.679 | 70.41 |
+| MTP layers never read the prompt (prefill_mtp_layers: false) | 32 | 2.240 | +2.1 | 3.822 | 3.847 | 42.89 |
+| MTP layers never read the prompt (prefill_mtp_layers: false) | 64 | 1.903 | +2.6 | 7.637 | 7.678 | 70.41 |
 | two transformer layers per MTP module (layers_per_module: 2) | 32 | 2.070 | -5.6 | 4.450 | 4.477 | 45.38 |
 | two transformer layers per MTP module (layers_per_module: 2) | 64 | 1.764 | -4.9 | 8.893 | 8.937 | 74.40 |
 

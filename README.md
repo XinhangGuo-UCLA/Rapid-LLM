@@ -17,13 +17,16 @@ after it.
 
 ## Setup
 
-Python 3.12. No GPU is needed; a full reproduction is CPU work only.
+Python 3.12. No GPU is needed; a full reproduction is CPU work only. All of this work is on the
+`course` branch, so clone that branch:
 
 ```bash
+git clone -b course <URL of this repository>
+cd Rapid-LLM
 python -m venv .venv
 source .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install -r requirements.txt pytest
-pytest -q                           # 66 tests pass, 2 are skipped
+pytest -q                           # 67 tests pass, 2 are skipped
 ```
 
 `requirements.txt` holds the simulator's own packages (numpy, pandas, pyyaml, graphviz) plus
@@ -42,7 +45,7 @@ Two notes for Windows:
 python reproduce.py
 ```
 
-This runs the required evaluation, the validation and all case studies (about 100 simulations, in
+This runs the required evaluation, the validation and all case studies (116 simulations, in
 parallel on half the cores) and rewrites everything under `project4/results/`. It takes 10 to 20
 minutes on our laptop with 16 simulations at a time, depending on its load. Every simulation is
 deterministic: on our machine a rerun, also from a fresh clone, regenerates every file exactly.
@@ -55,8 +58,8 @@ Which output is which result:
 |---|---|---|
 | R1. Required evaluation: time per output token, speedup, peak memory | `required_evaluation.md`, `required_evaluation.csv` | `python project4/required_eval.py` |
 | R2. Validation against published DeepSeek-V3 numbers | `validation.md`, `validation.csv` | `python project4/validation.py` |
-| R3. Speedup against batch size, for four acceptance rates and three prompt lengths | `figures/batch_speedup.png`, `batch.csv` | `python project4/case_studies.py batch` |
-| R4. Cost of a round against the tokens it yields | `figures/batch_round_cost.png`, `batch.csv` | `python project4/case_studies.py batch` |
+| R3. Speedup, tokens per second and break-even acceptance against batch size, for four acceptance rates and three prompt lengths | `figures/batch_speedup.png`, `batch.csv` | `python project4/case_studies.py batch` |
+| R4. Cost of a round against the tokens it yields; what a guess is made of (projection, layer, output head) | `figures/batch_round_cost.png`, `batch.csv` | `python project4/case_studies.py batch` |
 | R5. What a normal step and a 4-position check are made of | `figures/anatomy_step_vs_check.png`, `anatomy.csv` | `python project4/case_studies.py anatomy` |
 | R6. Speedup against the number of guesses D, and the best D | `figures/depth_speedup.png`, `depth.csv` | `python project4/case_studies.py depth` |
 | R7. Predicted speedup at MiMo-7B's published acceptance rates | `mimo_published_acceptance.csv` | `python project4/case_studies.py depth` |
@@ -64,8 +67,10 @@ Which output is which result:
 | R9. Largest batch that fits, with and without MTP | `max_batch.csv` | `python project4/case_studies.py max_batch` |
 | R10. Effect of our modelling choices | `modelling.csv`, `slowest_sequence.csv` | `python project4/case_studies.py modelling` |
 
-`case_studies.md` collects R3 to R10 with their tables and a short reading of each. The generated
-model configs and the raw per-simulation JSON files are kept under `project4/work/` (not in git).
+`case_studies.md` collects R3 to R10 with their tables and a short reading of each. A command for
+one result rewrites that result's CSV and figure; `case_studies.md` is rewritten once all six case
+studies have been run in the clone, which `reproduce.py` does. The generated model configs and the
+raw per-simulation JSON files are kept under `project4/work/` (not in git).
 
 ## Run one MTP configuration by hand
 
@@ -135,7 +140,8 @@ check can leave up to D speculative tokens in the cache.
 Prefill: for an MTP layer's KV cache to cover the prompt, the layer has to process the prompt, so
 prefill takes D more layers (plus projections). This goes into the prefill time and the time to
 first token, not into the time per output token. `prefill_mtp_layers: false` models modules that
-only ever see generated tokens.
+only ever see generated tokens: no extra prefill, a KV cache that holds the generated tokens only,
+and guesses that attend over those tokens only.
 
 Assumptions and limits, in the order they matter:
 
@@ -151,15 +157,18 @@ Assumptions and limits, in the order they matter:
   tokens accepted in earlier rounds would add work to each guess; that is not modelled. For scale:
   one more layer pass per guess (two layers per module, R10) lowers the speedup by about 5%.
 - **Output head rows.** The unmodified decode step prices the output-head multiply for one
-  sequence's tokens whatever the batch (prefill prices all rows). That is harmless for one token per
-  sequence, but a check has batch × (D + 1) rows, so MTP passes price every row. It lowers the
-  batch-64 speedup by 1.3% (R10); `head_all_rows: false` switches it off. Normal decode is untouched.
+  sequence's tokens whatever the batch (prefill prices all rows). With one token per sequence that
+  is harmless up to a batch of about 128, where reading the head's weights dominates. A check has
+  batch × (D + 1) rows, so MTP passes price every row. It lowers the batch-64 speedup by 1.3%
+  (R10); `head_all_rows: false` switches it off. Normal decode keeps the unmodified pricing at
+  every batch, also at the batches of 192 and 256 in R3.
 - **Causality inside a check is ignored**: each of the q queries is priced against all keys, at most
   q − 1 too many out of about 2,000.
 - MoE and MLA models run through the same code and are used in the validation, but the required
-  evaluation and the case studies are on the dense MiMo-7B. Multi-GPU (tensor-parallel) hardware
-  configs run with MTP on, but nothing beyond "it runs" has been checked there. Energy is not
-  modelled for MTP beyond the simulator's existing convention.
+  evaluation and the case studies are on the dense MiMo-7B. MTP has not been validated on multi-GPU
+  (tensor-parallel) hardware configs. Energy is not modelled for MTP beyond the simulator's
+  existing convention, and the simulator's own `[kv-cache]` summary line still describes normal
+  decode when MTP is on.
 
 ## Results in brief
 
@@ -179,25 +188,41 @@ Everything below is MiMo-7B on one A100 80 GB (`a100_80GB_1gpu.yaml`) unless sta
 | 64 | 256 | 0.6 | 26.536 ms | 19.371 ms | 1.370x | 69.23 -> 71.91 GiB |
 
 The speedup shrinks from batch 32 to batch 64 because the 4-position check costs 1.16x a normal
-step at batch 32 and 1.43x at batch 64. A guess costs 1.20 ms and 1.42 ms. The peak memory is set
-by prefill; MTP adds 1.9 and 2.7 GiB and both batches fit.
+step at batch 32 and 1.43x at batch 64. A guess costs 1.20 ms and 1.42 ms. For the whole batch
+that is 1,667 -> 3,657 tokens per second at batch 32 and 2,440 -> 4,525 at batch 64 (p = 0.8,
+output 128).
 
-**R2. Validation.** DeepSeek-V3 uses one MTP module; its report gives 85% to 90% acceptance and
-1.8x tokens per second. Modelling DeepSeek-V3 with D = 1, we predict 1.81x to 1.87x for that
-acceptance range, 2.2% above 1.8x at the middle of the range. The report does not state the
-hardware or batch of its measurement, so this checks the cost structure of a round (it must cost
-only about 2% more than a normal step), not the experiment itself. On size, the modelled MTP
-module holds 11.6B parameters against 14B published; the gap is close to one embedding table plus
-one output head, which we count as shared.
+The peak memory is the simulator's prefill peak, which holds the logits of every prompt token
+(0.58 GiB per sequence) on top of the weights and the KV cache; MTP adds 1.9 and 2.7 GiB and both
+batches fit. The decode peak is far lower: 23.8 -> 25.8 GiB at batch 32 and 33.3 -> 36.2 GiB at
+batch 64 (output 128).
+
+These are decode numbers. The MTP layers also read the prompt, so prefill grows from 3.82 s to
+4.16 s at batch 32 and from 7.64 s to 8.31 s at batch 64. With a prompt of 2048 tokens most of a
+request is prefill: prefill plus the decode of 128 tokens speeds up by 1.19x at batch 32 and 1.09x
+at batch 64 (p = 0.8), and by 1.37x and 1.21x for 256 output tokens.
+
+**R2. Validation.** DeepSeek-V3 uses one MTP module (technical report, arXiv:2412.19437, Section
+4.2); Section 5.4.3 of the report gives 85% to 90% acceptance and 1.8x tokens per second. Modelling
+DeepSeek-V3 with D = 1, we predict 1.81x to 1.87x for that acceptance range, 2.2% above 1.8x at the
+middle of the range. The report does not state the hardware or batch of its measurement, so this
+checks the cost structure of a round (it must cost only about 2% more than a normal step), not the
+experiment itself. With a single guess that cost hardly depends on the batch, so this point does
+not test the batch dependence behind R1 and R3 to R8. On size, the modelled MTP module holds 11.6B
+parameters against the 14B of the model card on Hugging Face; the gap is close to one embedding
+table plus one output head, which we count as shared.
 
 **R3 to R5. Batch size: where the benefit shrinks, and why.**
 
 ![Speedup against batch size](project4/results/figures/batch_speedup.png)
 
-At batch 1 the check costs 1.00x a normal step and the speedup at p = 0.8 is 2.37x. At batch 256
-(prompt 512) the check costs 1.88x and the speedup is 1.45x. The acceptance needed to break even
-rises from 0.20 to 0.56. With a prompt of 8192 tokens memory runs out first: 18 sequences are the
-most that fit in 80 GiB, a check then has only 72 rows, and the speedup stays between 2.31x and
+At batch 1 the check costs 1.00x a normal step and the speedup at p = 0.8 is 2.37x. With a prompt
+of 512 tokens the speedup is lowest at batch 192, where the check costs 1.94x: 1.41x (1.45x at
+batch 256), and the acceptance needed to break even rises from 0.20 to 0.57. Throughput still
+grows with the batch: at prompt 2048, normal decode gives 81 tokens per second at batch 1 and
+2,440 at batch 64; MTP at p = 0.8 gives 192 and 4,525. With a prompt of 8192 tokens memory runs
+out first: with three MTP modules 18 sequences are the most that fit in 80 GiB (by the prefill
+peak described under R1), a check then has only 72 rows, and the speedup stays between 2.31x and
 2.37x.
 
 ![What a normal step and a check are made of](project4/results/figures/anatomy_step_vs_check.png)
@@ -213,11 +238,13 @@ is why a 4-position check never costs 4x.
 
 ![Speedup against the number of guesses](project4/results/figures/depth_speedup.png)
 
-The best D grows with the acceptance and shrinks with the batch: at batch 1 it is 3, 4, 6 and 8 for
-p = 0.6, 0.7, 0.8 and 0.9; at batch 64 it is 2, 2, 4 and 5. At batch 64 with p = 0.6, eight guesses
-are slower than normal decode (0.96x). With MiMo-7B's published acceptance (about 90% for the
-first MTP layer, above 75% for the third) the model predicts 2.5x to 2.7x at batch 1 and 1.9x to
-2.1x at batch 64 for three guesses.
+The best D grows with the acceptance and shrinks with the batch. D was simulated from 1 to 16: at
+batch 1 the best is 3, 4, 6 and 10 for p = 0.6, 0.7, 0.8 and 0.9; at batch 64 it is 2, 2, 4 and 5.
+Beyond the best D the speedup falls again, and at batch 64 with p = 0.6 eight guesses are already
+slower than normal decode (0.96x). At batch 32 and 64 the curves are not smooth, because the cost
+of a check does not rise evenly with its number of rows. With MiMo-7B's published acceptance (about
+90% for the first MTP layer, above 75% for the third; arXiv:2505.07608, Section 2.2) the model
+predicts 2.5x to 2.7x at batch 1 and 1.9x to 2.1x at batch 64 for three guesses.
 
 **R8. Hardware.**
 
@@ -231,11 +258,12 @@ speedup to 2.14x. The H100, which gains more compute than bandwidth over the A10
 **R9.** At prompt 2048 the largest batch that fits in 80 GiB drops from 76 to 73 with three MTP
 modules.
 
-**R10.** Pricing the output head as the unmodified decode step does changes the speedup by +0.2%
-(batch 32) and +1.3% (batch 64). Leaving the MTP layers out of prefill changes no decode number
-and removes 0.34 s of prefill and 0.75 GiB at batch 32. Two transformer layers per module lower the
-speedup by about 5%. In a fixed batch of 32 or 64 sequences, the slowest one needs 10% to 18% more
-rounds than the average the model uses.
+**R10.** If the output head is priced the way the unmodified decode step prices it, the speedup
+changes by +0.2% (batch 32) and +1.3% (batch 64). Modules that never read the prompt save 0.34 s
+of prefill and 0.75 GiB at batch 32; their guesses attend over the generated tokens only, which
+raises the speedup by 2.1% (batch 32) and 2.6% (batch 64). Two transformer layers per module lower
+the speedup by about 5%. In a fixed batch of 32 or 64 sequences, the slowest one needs 10% to 18%
+more rounds than the average the model uses.
 
 ## Checks
 

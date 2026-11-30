@@ -5,7 +5,6 @@ Colour rules used here:
 * unordered series (kinds of cost, hardware) take the fixed categorical order;
 * text is always ink, never the series colour; identity comes from a legend plus
   a direct label at the end of each line.
-The palettes below were checked with a colour-vision-deficiency validator.
 """
 
 from __future__ import annotations
