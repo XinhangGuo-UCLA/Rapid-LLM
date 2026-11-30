@@ -52,20 +52,32 @@ deterministic: on our machine a rerun, also from a fresh clone, regenerates ever
 Options: `--jobs N` sets the number of parallel simulations, and `--skip-validation` leaves out the
 six slow DeepSeek-V3 runs.
 
-Which output is which result:
+Which output is which result, and on which slide of the presentation it is shown:
 
-| Result | Output under `project4/results/` | Command for this result alone |
-|---|---|---|
-| R1. Required evaluation: time per output token, speedup, peak memory | `required_evaluation.md`, `required_evaluation.csv` | `python project4/required_eval.py` |
-| R2. Validation against published DeepSeek-V3 numbers | `validation.md`, `validation.csv` | `python project4/validation.py` |
-| R3. Speedup, tokens per second and break-even acceptance against batch size, for four acceptance rates and three prompt lengths | `figures/batch_speedup.png`, `batch.csv` | `python project4/case_studies.py batch` |
-| R4. Cost of a round against the tokens it yields; what a guess is made of (projection, layer, output head) | `figures/batch_round_cost.png`, `batch.csv` | `python project4/case_studies.py batch` |
-| R5. What a normal step and a 4-position check are made of | `figures/anatomy_step_vs_check.png`, `anatomy.csv` | `python project4/case_studies.py anatomy` |
-| R6. Speedup against the number of guesses D, and the best D | `figures/depth_speedup.png`, `depth.csv` | `python project4/case_studies.py depth` |
-| R7. Predicted speedup at MiMo-7B's published acceptance rates | `mimo_published_acceptance.csv` | `python project4/case_studies.py depth` |
-| R8. Speedup on other hardware (faster memory, faster compute, H100) | `figures/hardware_speedup.png`, `hardware.csv` | `python project4/case_studies.py hardware` |
-| R9. Largest batch that fits, with and without MTP | `max_batch.csv` | `python project4/case_studies.py max_batch` |
-| R10. Effect of our modelling choices | `modelling.csv`, `slowest_sequence.csv` | `python project4/case_studies.py modelling` |
+| Result | Slide | Output under `project4/results/` | Command for this result alone |
+|---|---|---|---|
+| R1. Required evaluation: time per output token, speedup, peak memory | 2, 5, 6, 7 | `required_evaluation.md`, `required_evaluation.csv` | `python project4/required_eval.py` |
+| R2. Validation against published DeepSeek-V3 numbers | 6 | `validation.md`, `validation.csv` | `python project4/validation.py` |
+| R3. Speedup, tokens per second and break-even acceptance against batch size, for four acceptance rates and three prompt lengths | 8 (left) | `figures/batch_speedup.png`, `figures/slide_batch_p08.png`, `batch.csv` | `python project4/case_studies.py batch` |
+| R4. Cost of a round against the tokens it yields; what a guess is made of (projection, layer, output head) | 5 | `figures/batch_round_cost.png`, `batch.csv` | `python project4/case_studies.py batch` |
+| R5. What a normal step and a 4-position check are made of | 8 (right) | `figures/anatomy_step_vs_check.png`, `anatomy.csv` | `python project4/case_studies.py anatomy` |
+| R6. Speedup against the number of guesses D, and the best D | 9 | `figures/depth_speedup.png`, `figures/slide_depth.png`, `depth.csv` | `python project4/case_studies.py depth` |
+| R7. Predicted speedup at MiMo-7B's published acceptance rates | not shown | `mimo_published_acceptance.csv` | `python project4/case_studies.py depth` |
+| R8. Speedup on other hardware (faster memory, faster compute, H100) | 10 | `figures/hardware_speedup.png`, `hardware.csv` | `python project4/case_studies.py hardware` |
+| R9. Largest batch that fits, with and without MTP | 7 | `max_batch.csv` | `python project4/case_studies.py max_batch` |
+| R10. Effect of our modelling choices | 6 | `modelling.csv`, `slowest_sequence.csv` | `python project4/case_studies.py modelling` |
+
+How the slides use these files:
+
+- `figures/slide_batch_p08.png` and `figures/slide_depth.png` are placed on slides 8 and 9 as they
+  are. They show the same rows as `figures/batch_speedup.png` (its p = 0.8 lines) and
+  `figures/depth_speedup.png`, drawn at the size they have on the slide.
+- The bar charts on slides 7, 8 (right) and 10 are drawn in PowerPoint from `required_evaluation.csv`,
+  `anatomy.csv` and `hardware.csv`.
+- The timeline on slide 2 is drawn to scale from the batch-32 row of R1: a normal step of 19.043 ms,
+  a check of 22.028 ms and a guess of 1.203 ms.
+- Slide 11 repeats numbers of slides 5 to 10. Slides 1, 3 and 4 show no results; the statement on
+  slide 4 that the output is unchanged with MTP off is what `project4/regress.py` reports (see Checks).
 
 `case_studies.md` collects R3 to R10 with their tables and a short reading of each. A command for
 one result rewrites that result's CSV and figure; `case_studies.md` is rewritten once all six case
@@ -274,7 +286,7 @@ checks that `guesses: 0` gives exactly the numbers of normal decode.
 
 Not part of the reproduction, and not needed for it: `python project4/regress.py` runs the shipped
 configs through the code as it was before this project and through this code with MTP off, and
-reports any difference in the output.
+reports any difference in the output. Its 24 cases are byte-identical.
 
 ## What was changed
 

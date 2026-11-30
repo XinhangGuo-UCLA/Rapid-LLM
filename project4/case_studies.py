@@ -284,6 +284,70 @@ def figure_depth(rows):
 
 
 # ---------------------------------------------------------------------------
+# The same rows drawn for the presentation. Each figure is saved at the size it has on the slide,
+# so SLIDE_TYPE is the size of its text there.
+# ---------------------------------------------------------------------------
+
+SLIDE_TYPE = 12.0          # pt
+SLIDE_BATCH_PROB = 0.8
+
+
+def figure_batch_slide(rows):
+    """Speedup against batch size at p = 0.8, one line per prompt length (5.9 x 3.85 in)."""
+    import plots
+
+    with plots.slide_style(SLIDE_TYPE):
+        figure, (ax,) = plots.new_figure(1, width=5.9, height=3.85)
+        plots.style_axes(ax, xlabel="Batch size (log scale)", ylabel="Speedup over normal decode")
+        fitting = [row for row in rows if row["fits_80gib"]]        # only batches that fit in memory
+        colors = [plots.CATEGORICAL[1], plots.CATEGORICAL[0], plots.CATEGORICAL[2]]
+        for prompt, color in zip(BATCH_GRID, colors):
+            subset = [row for row in fitting if row["prompt"] == prompt]
+            batches = [row["batch"] for row in subset]
+            values = [row[f"speedup_p{SLIDE_BATCH_PROB}"] for row in subset]
+            ax.plot(batches, values, color=color, linewidth=2.2, marker="o", markersize=6.5,
+                    markeredgecolor="white", markeredgewidth=1.2, label=f"Prompt {prompt}", zorder=3)
+            lowest = min(range(len(values)), key=values.__getitem__)
+            marked = {len(values) - 1: (7, 7, "left", "bottom")}       # the last batch that fits
+            if lowest != len(values) - 1:
+                marked[lowest] = (0, -9, "center", "top")              # and the lowest point, if another
+            for index, (dx, dy, ha, va) in marked.items():
+                ax.annotate(f"{values[index]:.2f}×", xy=(batches[index], values[index]), xytext=(dx, dy),
+                            textcoords="offset points", fontsize=SLIDE_TYPE - 1, color=plots.INK_SECONDARY,
+                            ha=ha, va=va, annotation_clip=False)
+        every_batch = sorted({row["batch"] for row in fitting})
+        plots.category_axis(ax, every_batch, log2=True, labelled=[1, 4, 16, 64, 256])
+        ax.set_xlim(0.8, 420)
+        ax.set_ylim(1.0, 2.6)
+        plots.legend(ax, size=SLIDE_TYPE - 1, loc="lower left", bbox_to_anchor=(0.0, 0.02), columns=1)
+        plots.save(figure, os.path.join(FIGURES, "slide_batch_p08.png"), right_margin=1.0, top=1.0)
+
+
+def figure_depth_slide(rows):
+    """figure_depth at 12.0 x 3.85 in with larger type."""
+    import plots
+
+    with plots.slide_style(SLIDE_TYPE):
+        figure, axes = plots.new_figure(len(DEPTH_BATCHES), width=12.0, height=3.85)
+        for ax, batch in zip(axes, DEPTH_BATCHES):
+            subset = [row for row in rows if row["batch"] == batch and row["fits_80gib"]]
+            depths = [row["guesses"] for row in subset]
+            series = {f"p = {prob}": [row[f"speedup_p{prob}"] for row in subset] for prob in ACCEPTANCES}
+            best = {name: max(range(len(values)), key=values.__getitem__) for name, values in series.items()}
+            plots.style_axes(ax, title=f"Batch {batch}", xlabel="Guesses per round (D)",
+                             ylabel="Speedup over normal decode" if ax is axes[0] else "",
+                             title_size=SLIDE_TYPE + 1)
+            plots.category_axis(ax, depths)
+            ax.set_ylim(0.5, 4.0)
+            plots.lines(ax, depths, series, plots.ORDINAL[4], highlight=best, direct_labels=ax is axes[-1],
+                        label_size=SLIDE_TYPE - 1)
+            plots.reference_line(ax, 1.0, "normal decode", size=SLIDE_TYPE - 2)
+        plots.legend(figure, size=SLIDE_TYPE - 1, extra=[plots.ring_handle("best D")],
+                     loc="upper center", bbox_to_anchor=(0.5, 1.0))
+        plots.save(figure, os.path.join(FIGURES, "slide_depth.png"), right_margin=0.95, top=0.9)
+
+
+# ---------------------------------------------------------------------------
 # Study: hardware
 # ---------------------------------------------------------------------------
 
@@ -794,10 +858,12 @@ def main(argv=None) -> int:
     if not args.no_figures:
         if "batch" in data:
             figure_batch(data["batch"])
+            figure_batch_slide(data["batch"])
         if "anatomy" in data:
             figure_anatomy(data["anatomy"])
         if "depth" in data:
             figure_depth(data["depth"][0])
+            figure_depth_slide(data["depth"][0])
         if "hardware" in data:
             figure_hardware(data["hardware"])
 
