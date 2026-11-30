@@ -201,6 +201,48 @@ def expected_rounds(output_tokens: int, accept_probs: Sequence[float]) -> float:
     return need[-1]
 
 
+def rounds_cdf(output_tokens: int, accept_probs: Sequence[float]) -> List[float]:
+    """cdf[n] = probability that a sequence has at least ``output_tokens`` tokens out after n rounds.
+
+    A round emits at least one token, so the list ends at n = ``output_tokens`` with a 1.
+    """
+    pmf = tokens_per_round_pmf(accept_probs)
+    target = int(output_tokens)
+    if target <= 0:
+        return [1.0]
+    short = [0.0] * target                   # short[t]: probability of exactly t tokens so far, t < target
+    short[0] = 1.0
+    done = 0.0                               # probability of having reached the target
+    cdf = [0.0]
+    for _ in range(target - 1):
+        after = [0.0] * target
+        for emitted, mass in enumerate(short):
+            if mass == 0.0:
+                continue
+            for accepted, prob in enumerate(pmf):
+                total = emitted + accepted + 1
+                if total < target:
+                    after[total] += mass * prob
+                else:
+                    done += mass * prob
+        short = after
+        cdf.append(min(1.0, done))
+    cdf.append(1.0)                          # ``target`` rounds always emit at least ``target`` tokens
+    return cdf
+
+
+def expected_slowest_rounds(output_tokens: int, accept_probs: Sequence[float], batch_size: int) -> float:
+    """Expected rounds until every one of ``batch_size`` sequences has ``output_tokens`` tokens out.
+
+    Each sequence accepts its own number of guesses, so the sequences of a batch drift apart, and a
+    fixed batch is done only when its slowest sequence is. The decode time of the model uses the
+    average sequence instead (``output_tokens / E``); this function measures what that leaves out.
+    With one sequence it equals ``expected_rounds``.
+    """
+    # E[max] = sum over n of P(some sequence still needs more than n rounds).
+    return sum(1.0 - done ** int(batch_size) for done in rounds_cdf(output_tokens, accept_probs)[:-1])
+
+
 def integrate_samples(step_ids: Sequence[int], values: Sequence[float], total_steps: int) -> float:
     """Sum a per-token quantity over all output tokens from a few sampled positions.
 

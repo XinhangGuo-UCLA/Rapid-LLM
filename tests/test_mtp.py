@@ -167,6 +167,42 @@ def test_expected_rounds_exact_agrees_with_simulation_and_the_long_run_value():
     assert mtp.expected_rounds(8, [1.0] * 3) == 2                    # always right: 4 tokens per round
 
 
+def test_slowest_sequence_of_a_batch_needs_more_rounds_than_the_average_one():
+    probs = [0.8, 0.8, 0.8]
+    output = 128
+    cdf = mtp.rounds_cdf(output, probs)
+    assert len(cdf) == output + 1 and cdf[0] == 0.0 and cdf[-1] == 1.0
+    assert all(later >= earlier for earlier, later in zip(cdf, cdf[1:]))
+
+    # One sequence is its own slowest; with more sequences the slowest one falls further behind.
+    alone, of_32, of_64 = (mtp.expected_slowest_rounds(output, probs, batch) for batch in (1, 32, 64))
+    assert alone == pytest.approx(mtp.expected_rounds(output, probs))
+    assert alone < of_32 < of_64
+
+    rng = random.Random(202)
+    trials = 1000
+    total_rounds = 0
+    for _ in range(trials):
+        slowest = 0
+        for _ in range(32):
+            emitted = rounds = 0
+            while emitted < output:
+                rounds += 1
+                emitted += 1
+                for prob in probs:
+                    if rng.random() >= prob:
+                        break
+                    emitted += 1
+            slowest = max(slowest, rounds)
+        total_rounds += slowest
+    assert total_rounds / trials == pytest.approx(of_32, rel=5e-3)
+
+    # Without randomness the sequences stay in step.
+    assert mtp.expected_slowest_rounds(8, [1.0] * 3, 64) == 2
+    assert mtp.expected_slowest_rounds(output, [0.0] * 3, 64) == output
+    assert mtp.expected_slowest_rounds(output, [], 64) == output
+
+
 def test_integrate_samples_is_the_decode_loop_rule():
     # first sample + trapezoid over the gap + flat tail
     assert mtp.integrate_samples([0, 127], [1.0, 3.0], 128) == pytest.approx(1.0 + 0.5 * (1.0 + 3.0) * 127)

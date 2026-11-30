@@ -28,6 +28,12 @@ MTP is faster than normal decode exactly when a round yields more tokens than `r
 | 2048 | 32 | 128 | 1.157 | 1.346 | 1.62 | 2.19 | 2.56 | 0.26 | True |
 | 2048 | 48 | 192 | 1.246 | 1.420 | 1.53 | 2.08 | 2.42 | 0.30 | True |
 | 2048 | 64 | 256 | 1.431 | 1.592 | 1.37 | 1.85 | 2.16 | 0.39 | True |
+| 8192 | 1 | 4 | 1.012 | 1.247 | 1.74 | 2.37 | 2.76 | 0.20 | True |
+| 8192 | 4 | 16 | 1.040 | 1.255 | 1.73 | 2.35 | 2.74 | 0.20 | True |
+| 8192 | 8 | 32 | 1.068 | 1.263 | 1.72 | 2.34 | 2.72 | 0.21 | True |
+| 8192 | 16 | 64 | 1.103 | 1.274 | 1.71 | 2.32 | 2.70 | 0.22 | True |
+| 8192 | 18 | 72 | 1.110 | 1.275 | 1.71 | 2.31 | 2.70 | 0.22 | True |
+| 8192 | 19 | 76 | 1.118 | 1.279 | 1.70 | 2.31 | 2.69 | 0.22 | False |
 
 ![cost of a round](figures/batch_round_cost.png)
 
@@ -38,6 +44,16 @@ MTP is faster than normal decode exactly when a round yields more tokens than `r
 - With p = 0.6, MTP stays faster than normal decode up to batch 256 (prompt 512).
 - With p = 0.8, MTP stays faster than normal decode up to batch 256 (prompt 512).
 - The acceptance needed to break even rises from 0.20 at batch 1 to 0.56 at batch 256.
+
+With a prompt of 8192 tokens, memory sets the limit before compute does:
+
+- Batch 18 is the largest that fits in 80 GiB with three MTP modules (batch 19 needs 82.5 GiB).
+- A check then has at most 72 rows, too few to make the weight multiplies compute-bound, so the
+  speedup at p = 0.8 only moves from 2.37x at batch 1 to 2.31x at batch 18.
+- At the same batch a longer context makes the check slightly dearer: at batch 16 it costs 1.103x a
+  normal step, against 1.050x at prompt 2048. The attention over the KV cache is the part
+  of a call that grows with the number of queries while the weights are still read once (section 2),
+  and it is a larger share of a step when the context is longer.
 
 Guess cost at prompt 2048 (one guess = projection + one transformer layer + shared output head):
 
@@ -169,3 +185,24 @@ Prompt 2048, D = 3, p = 0.8. `speedup_change_percent` is relative to the default
 | two transformer layers per MTP module (layers_per_module: 2) | 64 | 1.764 | -4.9 | 8.893 | 8.937 | 74.40 |
 
 The decode time uses output / E rounds. The exact expected number of rounds for 128 tokens is 0.96% higher, because the last round overshoots.
+
+### The sequences of a batch do not stay in step
+
+Each sequence accepts its own number of guesses, so after the same number of rounds the sequences
+of a batch have emitted different numbers of tokens. The times in this report are the average rate
+of a sequence, which is the throughput when a finished sequence is replaced at once. A fixed batch
+is done only when its slowest sequence is. Expected rounds for D = 3 (`rounds_simple` is
+output / E, the value the decode time uses):
+
+| p | output | batch | rounds_simple | rounds_average_sequence | rounds_slowest_sequence | slowest_over_simple |
+|---|---|---|---|---|---|---|
+| 0.8 | 128 | 32 | 43.36 | 43.78 | 49.80 | 1.149 |
+| 0.8 | 128 | 64 | 43.36 | 43.78 | 50.68 | 1.169 |
+| 0.8 | 256 | 32 | 86.72 | 87.14 | 95.48 | 1.101 |
+| 0.8 | 256 | 64 | 86.72 | 87.14 | 96.67 | 1.115 |
+| 0.6 | 128 | 32 | 58.82 | 59.24 | 68.14 | 1.158 |
+| 0.6 | 128 | 64 | 58.82 | 59.24 | 69.38 | 1.179 |
+| 0.6 | 256 | 32 | 117.65 | 118.06 | 130.52 | 1.109 |
+| 0.6 | 256 | 64 | 117.65 | 118.06 | 132.23 | 1.124 |
+
+The slowest sequence of a batch needs 10% to 18% more rounds than output / E.

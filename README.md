@@ -23,7 +23,7 @@ Python 3.12. No GPU is needed; a full reproduction is CPU work only.
 python -m venv .venv
 source .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install -r requirements.txt pytest
-pytest -q                           # 65 tests pass, 2 are skipped
+pytest -q                           # 66 tests pass, 2 are skipped
 ```
 
 `requirements.txt` holds the simulator's own packages (numpy, pandas, pyyaml, graphviz) plus
@@ -43,10 +43,11 @@ python reproduce.py
 ```
 
 This runs the required evaluation, the validation and all case studies (about 100 simulations, in
-parallel on half the cores) and rewrites everything under `project4/results/`. Every simulation is
-deterministic, so the tables come out identical every time. Options: `--jobs N` sets the number of
-parallel simulations, `--skip-validation` leaves out the six slow DeepSeek-V3 runs, and `--check`
-first runs the regression against the upstream code (see "Checks").
+parallel on half the cores) and rewrites everything under `project4/results/`. It takes 10 to 20
+minutes on our laptop with 16 simulations at a time, depending on its load. Every simulation is
+deterministic: on our machine a rerun, also from a fresh clone, regenerates every file exactly.
+Options: `--jobs N` sets the number of parallel simulations, and `--skip-validation` leaves out the
+six slow DeepSeek-V3 runs.
 
 Which output is which result:
 
@@ -54,14 +55,14 @@ Which output is which result:
 |---|---|---|
 | R1. Required evaluation: time per output token, speedup, peak memory | `required_evaluation.md`, `required_evaluation.csv` | `python project4/required_eval.py` |
 | R2. Validation against published DeepSeek-V3 numbers | `validation.md`, `validation.csv` | `python project4/validation.py` |
-| R3. Speedup against batch size, for four acceptance rates | `figures/batch_speedup.png`, `batch.csv` | `python project4/case_studies.py batch` |
+| R3. Speedup against batch size, for four acceptance rates and three prompt lengths | `figures/batch_speedup.png`, `batch.csv` | `python project4/case_studies.py batch` |
 | R4. Cost of a round against the tokens it yields | `figures/batch_round_cost.png`, `batch.csv` | `python project4/case_studies.py batch` |
 | R5. What a normal step and a 4-position check are made of | `figures/anatomy_step_vs_check.png`, `anatomy.csv` | `python project4/case_studies.py anatomy` |
 | R6. Speedup against the number of guesses D, and the best D | `figures/depth_speedup.png`, `depth.csv` | `python project4/case_studies.py depth` |
 | R7. Predicted speedup at MiMo-7B's published acceptance rates | `mimo_published_acceptance.csv` | `python project4/case_studies.py depth` |
 | R8. Speedup on other hardware (faster memory, faster compute, H100) | `figures/hardware_speedup.png`, `hardware.csv` | `python project4/case_studies.py hardware` |
 | R9. Largest batch that fits, with and without MTP | `max_batch.csv` | `python project4/case_studies.py max_batch` |
-| R10. Effect of our modelling choices | `modelling.csv` | `python project4/case_studies.py modelling` |
+| R10. Effect of our modelling choices | `modelling.csv`, `slowest_sequence.csv` | `python project4/case_studies.py modelling` |
 
 `case_studies.md` collects R3 to R10 with their tables and a short reading of each. The generated
 model configs and the raw per-simulation JSON files are kept under `project4/work/` (not in git).
@@ -141,8 +142,14 @@ Assumptions and limits, in the order they matter:
 - **Expected values.** Acceptances are independent with fixed probabilities; decode time uses
   output / E rounds. The exact expected number of rounds is 0.35% to 0.96% higher at the evaluated
   lengths, because the last round overshoots (R10).
+- **Every sequence of a batch advances at the average rate.** Each sequence accepts its own number
+  of guesses, so the sequences of a batch drift apart. The reported time per output token is the
+  average rate of a sequence, which is the throughput when a finished sequence is replaced at once.
+  A fixed batch is done only when its slowest sequence is, and at the evaluated points that
+  sequence needs 10% to 18% more rounds than output / E (R10).
 - **A guess handles one token per sequence.** Keeping an MTP layer's KV cache complete for the
-  tokens accepted in earlier rounds would add work to each guess; that is not modelled.
+  tokens accepted in earlier rounds would add work to each guess; that is not modelled. For scale:
+  one more layer pass per guess (two layers per module, R10) lowers the speedup by about 5%.
 - **Output head rows.** The unmodified decode step prices the output-head multiply for one
   sequence's tokens whatever the batch (prefill prices all rows). That is harmless for one token per
   sequence, but a check has batch × (D + 1) rows, so MTP passes price every row. It lowers the
@@ -189,7 +196,9 @@ one output head, which we count as shared.
 
 At batch 1 the check costs 1.00x a normal step and the speedup at p = 0.8 is 2.37x. At batch 256
 (prompt 512) the check costs 1.88x and the speedup is 1.45x. The acceptance needed to break even
-rises from 0.20 to 0.56.
+rises from 0.20 to 0.56. With a prompt of 8192 tokens memory runs out first: 18 sequences are the
+most that fit in 80 GiB, a check then has only 72 rows, and the speedup stays between 2.31x and
+2.37x.
 
 ![What a normal step and a check are made of](project4/results/figures/anatomy_step_vs_check.png)
 
@@ -225,21 +234,19 @@ modules.
 **R10.** Pricing the output head as the unmodified decode step does changes the speedup by +0.2%
 (batch 32) and +1.3% (batch 64). Leaving the MTP layers out of prefill changes no decode number
 and removes 0.34 s of prefill and 0.75 GiB at batch 32. Two transformer layers per module lower the
-speedup by about 5%.
+speedup by about 5%. In a fixed batch of 32 or 64 sequences, the slowest one needs 10% to 18% more
+rounds than the average the model uses.
 
 ## Checks
 
-**With MTP off, nothing changes.** `python project4/regress.py` exports the upstream commit this
-work started from, runs the same configs through `run_perf.py` there and here, and compares the
-console output and every output file byte for byte. It covers every shipped model config with the
-feature off and with the neutral setting `guesses: 0`, including the workloads of the required
-evaluation: 24 cases in about 2 minutes. `--full` adds the DeepSeek-V3 and GLM-4.7 configs (about
-10 more minutes). All 29 cases are identical.
+`pytest -q` runs the upstream tests plus `tests/test_mtp.py`: input validation, the round
+arithmetic (checked against a simulation of the acceptance process), the shapes for q tokens per
+call, the round model end to end, and the memory formula against hand-counted parameters. One test
+checks that `guesses: 0` gives exactly the numbers of normal decode.
 
-**Unit tests.** `pytest -q` runs the upstream tests plus `tests/test_mtp.py`: input validation, the
-round arithmetic (including a simulation of the acceptance process), the shapes for q tokens per
-call, `guesses: 0` against normal decode, the round model end to end, and the memory formula
-against hand-counted parameters.
+Not part of the reproduction, and not needed for it: `python project4/regress.py` runs the shipped
+configs through the code as it was before this project and through this code with MTP off, and
+reports any difference in the output.
 
 ## What was changed
 
@@ -253,7 +260,7 @@ against hand-counted parameters.
 | `run_perf.py` | Writes the MTP summary into `LLM_inference_results.txt` when MTP is on. |
 | `configs/model-config/course_project/mimo_7b_mtp_inf.yaml` (new) | Example MTP config. The shipped model and hardware configs are not edited. |
 | `tests/test_mtp.py` (new) | Tests for all of the above. |
-| `project4/` (new) | `regress.py`, `run_case.py`, `common.py`, `required_eval.py`, `validation.py`, `case_studies.py`, `plots.py`, and `results/`. |
+| `project4/` (new) | `required_eval.py`, `validation.py`, `case_studies.py`, `plots.py`, `common.py`, `run_case.py`, the generated `results/`, and the optional check `regress.py`. |
 | `reproduce.py` (new) | One-shot reproduction. |
 | `requirements.txt` | Adds matplotlib for the figures. |
 

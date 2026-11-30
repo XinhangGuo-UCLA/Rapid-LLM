@@ -1,0 +1,5 @@
+# The scripts write the Project 4 result tables with LF line endings on every platform.
+# Check them out with LF everywhere, so that regenerating them (python reproduce.py)
+# never shows up as a change on Windows clones that use core.autocrlf=true.
+project4/results/*.csv text eol=lf
+project4/results/*.md text eol=lf

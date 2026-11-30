@@ -4,6 +4,7 @@
 Six studies, all on the course's MiMo-7B model:
 
   batch      How large can the batch get before the D + 1-position check stops being nearly free?
+             Prompts of 512, 2048 and 8192 tokens.
   anatomy    Why: what a normal decode step and a 4-position check are made of.
   depth      How many tokens should MTP guess (D), for which acceptance and batch?
   hardware   What do faster memory, faster compute, or an H100 do to the benefit?
@@ -13,8 +14,9 @@ Six studies, all on the course's MiMo-7B model:
     python project4/case_studies.py                  # all studies
     python project4/case_studies.py batch depth      # only some
 
-Each study writes project4/results/<study>.csv; figures go to project4/results/figures/ and
-the written summary to project4/results/case_studies.md.
+Each study writes project4/results/<study>.csv (depth also writes mimo_published_acceptance.csv,
+modelling also writes slowest_sequence.csv); figures go to project4/results/figures/ and the
+written summary to project4/results/case_studies.md.
 
 Acceptance sweeps need no extra simulations: a round costs the same whatever p is, so every
 p is evaluated from one run per (hardware, workload, D). See common.at_acceptance.
@@ -75,7 +77,11 @@ def _mtp_rows(result, extra=None):
 # Study: batch
 # ---------------------------------------------------------------------------
 
-BATCH_GRID = {512: (1, 8, 32, 64, 96, 128, 192, 256), 2048: (1, 4, 8, 16, 32, 48, 64)}
+BATCH_GRID = {
+    512: (1, 8, 32, 64, 96, 128, 192, 256),
+    2048: (1, 4, 8, 16, 32, 48, 64),
+    8192: (1, 4, 8, 16, 18, 19),        # 80 GiB holds 18 sequences of this length with three MTP modules, not 19
+}
 
 
 def study_batch(jobs):
@@ -96,12 +102,15 @@ def study_batch(jobs):
 def figure_batch(rows):
     import plots
 
-    figure, axes = plots.new_figure(2, width=9.6, height=4.4)
+    figure, axes = plots.new_figure(len(BATCH_GRID), width=4.4 * len(BATCH_GRID), height=4.4)
     for ax, prompt in zip(axes, BATCH_GRID):
-        subset = [row for row in rows if row["prompt"] == prompt]
+        simulated = [row for row in rows if row["prompt"] == prompt]
+        subset = [row for row in simulated if row["fits_80gib"]]       # only batches that fit in memory
         batches = [row["batch"] for row in subset]
         series = {f"p = {prob}": [row[f"speedup_p{prob}"] for row in subset] for prob in ACCEPTANCES}
-        plots.style_axes(ax, title=f"Prompt {prompt} tokens", xlabel="Batch size (sequences decoded together)",
+        xlabel = ("Batch size (sequences decoded together)" if len(subset) == len(simulated)
+                  else f"Batch size ({batches[-1]} is the largest that fits in 80 GiB)")
+        plots.style_axes(ax, title=f"Prompt {prompt} tokens", xlabel=xlabel,
                          ylabel="Speedup over normal decode" if ax is axes[0] else "")
         powers_of_two = [batch for batch in batches if batch & (batch - 1) == 0]
         plots.category_axis(ax, batches, log2=True, labelled=powers_of_two)
@@ -411,6 +420,31 @@ def study_modelling(jobs):
         default = next(r for r in rows if r["variant"] == "default" and r["batch"] == row["batch"])
         row["speedup_change_percent"] = (row["speedup"] / default["speedup"] - 1.0) * 100.0
     common.write_csv(os.path.join(common.RESULTS_DIR, "modelling.csv"), rows)
+    common.write_csv(os.path.join(common.RESULTS_DIR, "slowest_sequence.csv"), slowest_sequence_rows())
+    return rows
+
+
+def slowest_sequence_rows():
+    """Rounds needed by the slowest sequence of a batch, at the points of the required evaluation.
+
+    Arithmetic on the acceptance probabilities alone (D = 3); no simulation is involved.
+    """
+    rows = []
+    for prob in (0.8, 0.6):
+        probs = [prob] * 3
+        for output in (128, 256):
+            simple = output / common.mtp.expected_tokens_per_round(probs)
+            for batch in (32, 64):
+                slowest = common.mtp.expected_slowest_rounds(output, probs, batch)
+                rows.append({
+                    "p": prob,
+                    "output": output,
+                    "batch": batch,
+                    "rounds_simple": simple,
+                    "rounds_average_sequence": common.mtp.expected_rounds(output, probs),
+                    "rounds_slowest_sequence": slowest,
+                    "slowest_over_simple": slowest / simple,
+                })
     return rows
 
 
@@ -475,6 +509,33 @@ def render_summary(data) -> str:
             f"{large['break_even_p']:.2f} at batch {large['batch']}." if large["break_even_p"] is not None else
             f"- At batch {large['batch']} no acceptance below 1 breaks even.",
             "",
+        ]
+        long_rows = [row for row in rows if row["prompt"] == 8192]
+        fitting = [row for row in long_rows if row["fits_80gib"]]
+        if fitting:
+            too_big = [row for row in long_rows if not row["fits_80gib"]]
+            largest = fitting[-1]
+            out += [
+                "With a prompt of 8192 tokens, memory sets the limit before compute does:",
+                "",
+                f"- Batch {largest['batch']} is the largest that fits in 80 GiB with three MTP modules"
+                + (f" (batch {too_big[0]['batch']} needs {too_big[0]['peak_gib']:.1f} GiB)." if too_big else "."),
+                f"- A check then has at most {largest['rows_checked']} rows, too few to make the weight multiplies compute-bound, so the",
+                f"  speedup at p = 0.8 only moves from {fitting[0]['speedup_p0.8']:.2f}x at batch 1 to "
+                f"{largest['speedup_p0.8']:.2f}x at batch {largest['batch']}.",
+            ]
+            pair = [next((row for row in rows if row["prompt"] == prompt and row["batch"] == 16), None)
+                    for prompt in (2048, 8192)]
+            if all(pair):
+                out += [
+                    f"- At the same batch a longer context makes the check slightly dearer: at batch 16 it costs "
+                    f"{pair[1]['check_over_normal']:.3f}x a",
+                    f"  normal step, against {pair[0]['check_over_normal']:.3f}x at prompt 2048. The attention over the KV cache is the part",
+                    "  of a call that grows with the number of queries while the weights are still read once (section 2),",
+                    "  and it is a larger share of a step when the context is longer.",
+                ]
+            out.append("")
+        out += [
             "Guess cost at prompt 2048 (one guess = projection + one transformer layer + shared output head):",
             "",
             common.markdown_table(
@@ -620,6 +681,28 @@ def render_summary(data) -> str:
             "",
             f"The decode time uses output / E rounds. The exact expected number of rounds for {OUTPUT} tokens is "
             f"{(rows[0]['rounds_exact_over_simple'] - 1) * 100:.2f}% higher, because the last round overshoots.",
+            "",
+        ]
+        spread = slowest_sequence_rows()
+        extra = [(row["slowest_over_simple"] - 1.0) * 100.0 for row in spread]
+        out += [
+            "### The sequences of a batch do not stay in step",
+            "",
+            "Each sequence accepts its own number of guesses, so after the same number of rounds the sequences",
+            "of a batch have emitted different numbers of tokens. The times in this report are the average rate",
+            "of a sequence, which is the throughput when a finished sequence is replaced at once. A fixed batch",
+            "is done only when its slowest sequence is. Expected rounds for D = 3 (`rounds_simple` is",
+            "output / E, the value the decode time uses):",
+            "",
+            common.markdown_table(
+                spread,
+                ["p", "output", "batch", "rounds_simple", "rounds_average_sequence", "rounds_slowest_sequence",
+                 "slowest_over_simple"],
+                {"rounds_simple": ".2f", "rounds_average_sequence": ".2f", "rounds_slowest_sequence": ".2f",
+                 "slowest_over_simple": ".3f"},
+            ),
+            "",
+            f"The slowest sequence of a batch needs {min(extra):.0f}% to {max(extra):.0f}% more rounds than output / E.",
             "",
         ]
     return "\n".join(out)
