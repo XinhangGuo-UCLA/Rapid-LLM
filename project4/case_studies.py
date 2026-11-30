@@ -326,7 +326,11 @@ def figure_batch_slide(rows):
 
 
 def figure_depth_slide(rows):
-    """figure_depth at 12.0 x 3.85 in with larger type."""
+    """figure_depth at 12.0 x 3.85 in with larger type.
+
+    The reference line is named in the first panel only, where no curve comes near the label, and
+    the x margins are narrow so that the line ends short of the labels at the line ends.
+    """
     import plots
 
     with plots.slide_style(SLIDE_TYPE):
@@ -340,10 +344,11 @@ def figure_depth_slide(rows):
                              ylabel="Speedup over normal decode" if ax is axes[0] else "",
                              title_size=SLIDE_TYPE + 1)
             plots.category_axis(ax, depths)
+            ax.margins(x=0.03)
             ax.set_ylim(0.5, 4.0)
             plots.lines(ax, depths, series, plots.ORDINAL[4], highlight=best, direct_labels=ax is axes[-1],
                         label_size=SLIDE_TYPE - 1)
-            plots.reference_line(ax, 1.0, "normal decode", size=SLIDE_TYPE - 1,
+            plots.reference_line(ax, 1.0, "normal decode" if ax is axes[0] else "", size=SLIDE_TYPE - 1,
                                  label_color=plots.INK_SECONDARY)
         plots.legend(figure, size=SLIDE_TYPE - 1, extra=[plots.ring_handle("best D")],
                      loc="upper center", bbox_to_anchor=(0.5, 1.0))
